@@ -42,7 +42,7 @@ docker compose exec -T db psql -U postgres -d kiva -v ON_ERROR_STOP=1 -f /sql/<�
 2. загрузка данных (`python/etl_load.py`)
 3. `sql/views.sql`
 4. `sql/triggers_functions.sql`
-5. `REFRESH MATERIALIZED VIEW mv_borrower_risk;` (витрина пересчитывается уже с настоящей функцией риска)
+5. `refresh materialized view mv_borrower_risk;` (витрина пересчитывается уже с настоящей функцией риска)
 6. `sql/indexes.sql`
 7. `sql/roles.sql`
 
@@ -51,12 +51,12 @@ docker compose exec -T db psql -U postgres -d kiva -v ON_ERROR_STOP=1 -f /sql/<�
 При повторной загрузке в уже настроенную базу триггеры на время загрузки отключают:
 
 ```sql
-ALTER TABLE loans DISABLE TRIGGER USER;
+alter table loans disable trigger user;
 -- загрузка
-ALTER TABLE loans ENABLE TRIGGER USER;
+alter table loans enable trigger user;
 ```
 
-То же для `borrowers`, `guarantors`, `borrower_financials`. Другой вариант для суперпользователя: `SET session_replication_role = replica;` в сессии загрузки.
+То же для `borrowers`, `guarantors`, `borrower_financials`. Другой вариант для суперпользователя: `set session_replication_role = replica;` в сессии загрузки.
 
 ## Какие столбцы нужны скриптам
 
@@ -69,7 +69,7 @@ ALTER TABLE loans ENABLE TRIGGER USER;
 | `loans` | `loan_id`, `borrower_id`, `loan_amount`, `posted_date`, `status` |
 | `guarantors` | любой первичный ключ |
 
-Погашенный займ: `loans.status = 'repaid'`. `fn_credit_risk` принимает `integer`. Заглушка в `views.sql` должна иметь ту же сигнатуру `fn_credit_risk(integer) RETURNS text`, иначе `CREATE OR REPLACE` не заменит её, а создаст вторую функцию.
+Погашенный займ: `loans.status = 'repaid'`. `fn_credit_risk` принимает `integer`. Заглушка в `views.sql` должна иметь ту же сигнатуру `fn_credit_risk(integer) returns text`, иначе `CREATE OR REPLACE` не заменит её, а создаст вторую функцию.
 
 ## Функция риска `fn_credit_risk(borrower_id)`
 
@@ -134,7 +134,7 @@ ALTER TABLE loans ENABLE TRIGGER USER;
 | `kiva_analyst` | `analyst_user` | аналитик |
 | `kiva_auditor` | `auditor_user` | аудитор |
 
-Права выдаются групповым ролям, пользователи получают их через членство. Новому сотруднику достаточно `GRANT kiva_analyst TO <логин>`.
+Права выдаются групповым ролям, пользователи получают их через членство. Новому сотруднику достаточно `grant kiva_analyst to <логин>;`.
 
 | Объект | admin | officer | analyst | auditor |
 | --- | --- | --- | --- | --- |
@@ -158,7 +158,7 @@ S = SELECT, I = INSERT, U = UPDATE, D = DELETE.
 
 Если `views.sql` ещё не выполнен, `roles.sql` не падает: права на отсутствующие объекты пропускаются с NOTICE. После `views.sql` скрипт запускают ещё раз.
 
-Пароли в `roles.sql` учебные. На реальном сервере их меняют: `ALTER ROLE analyst_user PASSWORD '...'`.
+Пароли в `roles.sql` учебные. На реальном сервере их меняют: `alter role analyst_user password '...';`.
 
 ## Статистика
 
@@ -173,7 +173,7 @@ S = SELECT, I = INSERT, U = UPDATE, D = DELETE.
 
 `pg_stat_statements.track = all` в `docker-compose.yml`: в статистику попадают и запросы внутри функций, например три запроса `fn_credit_risk`.
 
-Перед замером «до/после индексов» статистику сбрасывают: `SELECT pg_stat_statements_reset(); SELECT pg_stat_reset();`.
+Перед замером «до/после индексов» статистику сбрасывают: `select pg_stat_statements_reset(); select pg_stat_reset();`.
 
 ## Демонстрация
 
@@ -184,7 +184,7 @@ docker compose exec -T db psql -U postgres -d kiva -f /sql/demo_roles.sql
 
 Оба скрипта работают в транзакциях и откатывают их, данные не меняются.
 
-`demo_triggers.sql`: займ на 1 больше предела и новый займ втрое больше предела отклоняются, займ на сумму предела проходит, изменения суммы и выручки видны в `audit_log` с old/new, попытки исправить журнал отклоняются.
+`demo_triggers.sql`: займ на 1 больше предела и новый займ втрое больше предела отклоняются. Займ на сумму предела проходит. Изменения суммы и выручки видны в `audit_log` со старыми и новыми значениями. Попытки исправить журнал отклоняются.
 
 `demo_roles.sql`: подключается под каждым пользователем и пробует разрешённые и запрещённые операции.
 
