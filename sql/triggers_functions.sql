@@ -14,12 +14,12 @@
 -- Скрипт можно запускать повторно: объекты пересоздаются, данные audit_log
 -- сохраняются.
 --
--- Каких столбцов ждёт скрипт (проверяется в начале):
+-- Каких столбцов ждёт скрипт (проверяется в начале, имена из sql/schema.sql):
 --   borrowers           (borrower_id)
 --   guarantors          (первичный ключ любой)
---   borrower_financials (borrower_id, year, revenue)
---   loans               (loan_id, borrower_id, loan_amount, posted_date, status)
--- Погашенный займ: loans.status = 'repaid'.
+--   borrower_financials (borrower_id, financial_year, revenue)
+--   loans               (loan_id, borrower_id, loan_amount, outstanding_amount,
+--                        posted_date, disbursed_date)
 -- =====================================================================
 
 set client_min_messages = warning;
@@ -41,13 +41,14 @@ begin
       from (values
                 ('borrowers',           'borrower_id'),
                 ('borrower_financials', 'borrower_id'),
-                ('borrower_financials', 'year'),
+                ('borrower_financials', 'financial_year'),
                 ('borrower_financials', 'revenue'),
                 ('loans',               'loan_id'),
                 ('loans',               'borrower_id'),
                 ('loans',               'loan_amount'),
+                ('loans',               'outstanding_amount'),
                 ('loans',               'posted_date'),
-                ('loans',               'status')
+                ('loans',               'disbursed_date')
            ) as required (table_name, column_name)
      where not exists (
                select 1
@@ -73,27 +74,31 @@ $$;
 -- =====================================================================
 -- 1. Функция кредитного риска
 -- =====================================================================
--- Долг: сумма займов заёмщика, которые ещё не погашены (status <> 'repaid').
--- Выручка: последний год, за который есть данные в borrower_financials.
+-- Долг и выручка считаются так же, как в витрине mv_borrower_risk (views.sql):
+--   дата среза  = max(loans.posted_date), данные Kiva заканчиваются 2017 годом;
+--   долг        = сумма outstanding_amount по займам, выданным не позже даты среза;
+--   выручка     = за год даты среза, а если его нет, за последний год до него.
 -- Отношение долг / выручка:
 --   больше 0,5         -> HIGH   (тот же порог, что в триггере на 50%)
 --   от 0,25 до 0,5     -> MEDIUM
 --   меньше 0,25        -> LOW
--- Нет непогашенных займов -> LOW.
--- Есть долг, но нет выручки или она <= 0 -> HIGH.
+-- Нет долга -> LOW.
+-- Есть долг, но нет выручки или она равна 0 -> HIGH.
 -- Заёмщика нет в базе -> NULL.
 --
--- Функция читает loans по borrower_id; без индекса на loans(borrower_id)
--- REFRESH mv_borrower_risk будет идти очень долго.
+-- Дату среза функция считает один раз за транзакцию и запоминает в настройке
+-- kiva.snapshot_date: витрина вызывает функцию для каждого из ~570 тыс.
+-- заёмщиков, и max(posted_date) по всей таблице на каждый вызов занял бы часы.
+-- Займы ищутся по индексу loans_borrower_idx из schema.sql.
 create or replace function fn_credit_risk(p_borrower_id integer)
 returns text
 language plpgsql
-stable
 as $$
 declare
-    v_debt    numeric;
-    v_revenue numeric;
-    v_ratio   numeric;
+    v_snapshot_date date;
+    v_debt          numeric;
+    v_revenue       numeric;
+    v_ratio         numeric;
 begin
     if not exists (
         select 1
@@ -103,12 +108,22 @@ begin
         return null;
     end if;
 
-    -- status is distinct from: займ без статуса (null) тоже считаем долгом
-    select coalesce(sum(loans.loan_amount), 0)
+    v_snapshot_date := nullif(current_setting('kiva.snapshot_date', true), '')::date;
+    if v_snapshot_date is null then
+        select max(loans.posted_date)
+          into v_snapshot_date
+          from loans;
+        -- true: значение живёт до конца текущей транзакции
+        perform set_config('kiva.snapshot_date', v_snapshot_date::text, true);
+    end if;
+
+    -- disbursed_date is null: займ ещё не выдан, это не долг
+    select coalesce(sum(loans.outstanding_amount), 0)
       into v_debt
       from loans
      where loans.borrower_id = p_borrower_id
-       and loans.status is distinct from 'repaid';
+       and loans.outstanding_amount > 0
+       and loans.disbursed_date <= v_snapshot_date;
 
     if v_debt = 0 then
         return 'LOW';
@@ -118,8 +133,8 @@ begin
       into v_revenue
       from borrower_financials
      where borrower_financials.borrower_id = p_borrower_id
-       and borrower_financials.revenue is not null
-     order by borrower_financials.year desc
+       and borrower_financials.financial_year <= extract(year from v_snapshot_date)
+     order by borrower_financials.financial_year desc
      limit 1;
 
     if v_revenue is null or v_revenue <= 0 then
@@ -137,7 +152,7 @@ end;
 $$;
 
 comment on function fn_credit_risk(integer) is
-    'Кредитный риск заёмщика по отношению непогашенного долга к выручке за последний год: HIGH > 0.5, MEDIUM > 0.25, иначе LOW';
+    'Кредитный риск заёмщика: остаток долга на дату среза / выручка за год среза. HIGH > 0.5, MEDIUM > 0.25, иначе LOW';
 
 
 -- =====================================================================
@@ -174,7 +189,7 @@ begin
       into v_revenue
       from borrower_financials
      where borrower_financials.borrower_id = new.borrower_id
-       and borrower_financials.year = v_year;
+       and borrower_financials.financial_year = v_year;
 
     if v_revenue is null then
         raise exception 'Займ % отклонён: у заёмщика % нет выручки за % год',
@@ -226,7 +241,7 @@ create table if not exists audit_log (
 );
 
 comment on table audit_log is
-    'Журнал изменений borrowers, guarantors, borrower_financials, loans. Содержит ПДн в old_data/new_data, доступ только у администратора и аудитора';
+    'Журнал изменений borrowers, guarantors, borrower_financials, loans. Содержит ПДн в old_data/new_data, читать может только db_admin';
 comment on column audit_log.db_user is 'session_user: под кем подключились к БД';
 
 create index if not exists ix_audit_log_table_time on audit_log (table_name, changed_at);

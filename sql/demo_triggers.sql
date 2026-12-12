@@ -24,14 +24,14 @@ select
     loans.borrower_id,
     loans.loan_amount,
     loans.posted_date,
-    borrower_financials.year as revenue_year,
+    borrower_financials.financial_year as revenue_year,
     borrower_financials.revenue,
     trunc(borrower_financials.revenue * 0.5, 2) as limit_50
 from loans
 join borrower_financials
     on borrower_financials.borrower_id = loans.borrower_id
     -- выручка за год, предшествующий году займа, как в триггере
-    and borrower_financials.year = extract(year from loans.posted_date)::integer - 1
+    and borrower_financials.financial_year = extract(year from loans.posted_date)::integer - 1
 where loans.loan_amount <= borrower_financials.revenue * 0.5
 order by loans.loan_id
 limit 1
@@ -81,7 +81,7 @@ where loans.loan_id = :demo_loan_id;
 update borrower_financials
 set revenue = round(borrower_financials.revenue * 1.1, 2)
 where borrower_financials.borrower_id = :demo_borrower_id
-  and borrower_financials.year = :demo_revenue_year;
+  and borrower_financials.financial_year = :demo_revenue_year;
 
 \echo
 \echo '=== 5. UPDATE без изменений. В аудит не попадает ==='

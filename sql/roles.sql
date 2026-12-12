@@ -1,44 +1,50 @@
 -- =====================================================================
--- Роли и права доступа.
+-- Роли и права доступа по docs/analysis/access_matrix.md.
 --
 -- Групповые роли (без входа) задают права, пользователи (с входом)
--- получают права через членство в группе.
+-- получают права через членство в группе. У каждого сотрудника своя
+-- учётная запись, чтобы в audit_log было видно автора изменения.
 --
---   Группа        Пользователь   Кто это
---   kiva_admin    admin_user     администратор данных
---   kiva_officer  officer_user   кредитный специалист: ведёт заёмщиков и займы
---   kiva_analyst  analyst_user   аналитик: только обезличенные данные
---   kiva_auditor  auditor_user   аудитор: журнал изменений и статистика
+--   Группа           Пользователь     Кто это
+--   credit_operator  operator_user    оформляет договоры, вносит клиентов и платежи
+--   loan_committee   committee_user   проверяет условия займа перед выдачей
+--   credit_analyst   analyst_user     строит отчёты без доступа к карточкам
+--   db_admin         admin_user       обслуживает базу, читает журнал изменений
+--   audit_owner      (без входа)      владелец audit_log и функции аудита
 --
--- Что кому доступно (S SELECT, I INSERT, U UPDATE, D DELETE, "-" нет доступа):
+-- Что кому доступно (S select, I insert, U update, D delete, "-" нет доступа):
 --
---   Объект                         admin   officer  analyst  auditor
---   borrowers, guarantors          SIUD    SIU      -        -
---   borrower_financials            SIUD    SIU      -        -
---   loans, collaterals,
---   payment_schedule               SIUD    SIU      S        -
+--   Объект                          operator  committee  analyst  admin
 --   справочники (countries,
 --   regions, sectors, activities,
---   field_partners, loan_themes)   SIUD    S        S        -
---   v_borrowers_anon               S       S        S        -
---   mv_borrower_risk               S       S        S        -
---   audit_log                      S       -        -        S
---   pg_stat_statements             S       -        -        S
+--   field_partners, loan_themes)    S         S          S        SIUD
+--   borrowers                       SIU       S(1)       -        SIUD
+--   guarantors                      SIU       S(2)       -        SIUD
+--   loans, collaterals,
+--   payment_schedule,
+--   borrower_financials             SIU       S          -        SIUD
+--   v_borrowers_anon,
+--   mv_borrower_risk                S         S          S        S
+--   audit_log                       -         -          -        S
+--   pg_stat_statements              -         -          -        S
+--   fn_credit_risk (execute)        да        да         нет      да
 --
--- Таблицы с ПДн (borrowers, guarantors) и коммерческой тайной
--- (borrower_financials) аналитику закрыты: заёмщиков он видит через
--- v_borrowers_anon, риск через mv_borrower_risk. Представления выполняются
--- с правами владельца, поэтому прав на базовые таблицы аналитику не нужно.
+--   (1) только столбцы borrower_id, full_name
+--   (2) только столбцы guarantor_id, loan_id, full_name
 --
--- DELETE есть только у администратора: кредитный специалист не может
--- стереть заёмщика или займ, только исправить. audit_log не может изменить
--- никто, записи в него добавляет триггер (см. triggers_functions.sql).
+-- Аналитик видит заёмщиков только через v_borrowers_anon и mv_borrower_risk.
+-- Представления выполняются с правами владельца, поэтому прав на базовые
+-- таблицы ему не нужно.
+--
+-- DELETE есть только у администратора: оператор не может стереть историю
+-- договоров. audit_log не может изменить никто, записи в него добавляет
+-- функция аудита с правами audit_owner (см. triggers_functions.sql).
 --
 -- Запускать после schema.sql, views.sql и triggers_functions.sql
 -- от владельца БД (postgres). Скрипт можно запускать повторно.
 --
 -- Пароли ниже учебные, для демонстрации. На реальном сервере их задают
--- отдельно: alter role ... PASSWORD '...'.
+-- отдельно: alter role ... password '...'.
 -- =====================================================================
 
 set client_min_messages = warning;
@@ -51,9 +57,10 @@ declare
     group_role record;
     login_user record;
 begin
-    -- групповые роли
+    -- групповые роли и технический владелец журнала
     for group_role in
-        select unnest(array['kiva_admin', 'kiva_officer', 'kiva_analyst', 'kiva_auditor']) as role_name
+        select unnest(array['credit_operator', 'loan_committee', 'credit_analyst',
+                            'db_admin', 'audit_owner']) as role_name
     loop
         if not exists (select 1 from pg_roles where pg_roles.rolname = group_role.role_name) then
             execute format('create role %I nologin', group_role.role_name);
@@ -64,10 +71,10 @@ begin
     for login_user in
         select *
           from (values
-                    ('admin_user',   'kiva_admin',   'admin_pass'),
-                    ('officer_user', 'kiva_officer', 'officer_pass'),
-                    ('analyst_user', 'kiva_analyst', 'analyst_pass'),
-                    ('auditor_user', 'kiva_auditor', 'auditor_pass')
+                    ('operator_user',  'credit_operator', 'operator_pass'),
+                    ('committee_user', 'loan_committee',  'committee_pass'),
+                    ('analyst_user',   'credit_analyst',  'analyst_pass'),
+                    ('admin_user',     'db_admin',        'admin_pass')
                ) as users (user_name, group_name, password)
     loop
         if not exists (select 1 from pg_roles where pg_roles.rolname = login_user.user_name) then
@@ -80,10 +87,11 @@ begin
 end
 $$;
 
-comment on role kiva_admin   is 'Администратор данных: полный доступ к данным, журнал только на чтение';
-comment on role kiva_officer is 'Кредитный специалист: ведёт заёмщиков, финансы и займы, без удаления';
-comment on role kiva_analyst is 'Аналитик: справочники, займы и обезличенные представления';
-comment on role kiva_auditor is 'Аудитор: журнал изменений и статистика запросов';
+comment on role credit_operator is 'Оператор: оформляет договоры, вносит данные клиентов и платежи, без удаления';
+comment on role loan_committee  is 'Кредитный комитет: читает договоры и финансы, из карточек только ФИО';
+comment on role credit_analyst  is 'Аналитик: справочники и обезличенные представления';
+comment on role db_admin        is 'Администратор: полный доступ к данным, журнал только на чтение';
+comment on role audit_owner     is 'Технический владелец audit_log и функции аудита, вход запрещён';
 
 
 -- ---------------------------------------------------------------------
@@ -92,7 +100,7 @@ comment on role kiva_auditor is 'Аудитор: журнал изменений
 do $$
 begin
     execute format('revoke all on database %I from public', current_database());
-    execute format('grant connect on database %I to kiva_admin, kiva_officer, kiva_analyst, kiva_auditor',
+    execute format('grant connect on database %I to credit_operator, loan_committee, credit_analyst, db_admin',
                    current_database());
 end
 $$;
@@ -108,17 +116,27 @@ revoke all on function fn_audit_log_readonly()  from public;
 
 -- Повторный запуск: сначала снимаем выданное раньше, потом выдаём заново,
 -- чтобы права точно совпадали с матрицей выше.
-revoke all on all tables    in schema public from kiva_admin, kiva_officer, kiva_analyst, kiva_auditor;
-revoke all on all sequences in schema public from kiva_admin, kiva_officer, kiva_analyst, kiva_auditor;
+revoke all on all tables    in schema public from credit_operator, loan_committee, credit_analyst, db_admin;
+revoke all on all sequences in schema public from credit_operator, loan_committee, credit_analyst, db_admin;
 
-grant usage on schema public to kiva_admin, kiva_officer, kiva_analyst, kiva_auditor;
+grant usage on schema public to credit_operator, loan_committee, credit_analyst, db_admin, audit_owner;
 
 
 -- ---------------------------------------------------------------------
--- 3. Права на объекты
+-- 3. Владелец журнала аудита
 -- ---------------------------------------------------------------------
--- Матрица доступа из шапки файла. Если объекта нет (например, views.sql
--- ещё не выполнен), право пропускается с NOTICE, и скрипт не падает.
+-- fn_audit_row объявлена security definer и пишет в audit_log с правами
+-- своего владельца. Отдельная роль без входа: от её имени нельзя
+-- подключиться и записать в журнал что-то в обход триггеров.
+alter table audit_log owner to audit_owner;
+alter function fn_audit_row() owner to audit_owner;
+
+
+-- ---------------------------------------------------------------------
+-- 4. Права на таблицы и представления
+-- ---------------------------------------------------------------------
+-- Если объекта нет (например, views.sql ещё не выполнен), право
+-- пропускается с NOTICE, и скрипт не падает.
 set client_min_messages = notice;
 
 do $$
@@ -129,31 +147,40 @@ begin
     for access_rule in
         select *
           from (values
-                    -- администратор: всё по данным, журнал только читает
-                    ('kiva_admin',   'select, insert, update, delete',
-                     array['countries', 'regions', 'sectors', 'activities', 'field_partners',
-                           'loan_themes', 'borrowers', 'guarantors', 'borrower_financials',
-                           'loans', 'collaterals', 'payment_schedule']),
-                    ('kiva_admin',   'select',
-                     array['v_borrowers_anon', 'mv_borrower_risk', 'audit_log']),
+                    -- справочники
+                    ('credit_operator', 'select',
+                     array['countries', 'regions', 'sectors', 'activities',
+                           'field_partners', 'loan_themes']),
+                    ('loan_committee',  'select',
+                     array['countries', 'regions', 'sectors', 'activities',
+                           'field_partners', 'loan_themes']),
+                    ('credit_analyst',  'select',
+                     array['countries', 'regions', 'sectors', 'activities',
+                           'field_partners', 'loan_themes']),
 
-                    -- кредитный специалист: заёмщики, финансы, займы без удаления
-                    ('kiva_officer', 'select, insert, update',
-                     array['borrowers', 'guarantors', 'borrower_financials',
-                           'loans', 'collaterals', 'payment_schedule']),
-                    ('kiva_officer', 'select',
-                     array['countries', 'regions', 'sectors', 'activities', 'field_partners',
-                           'loan_themes', 'v_borrowers_anon', 'mv_borrower_risk']),
+                    -- карточки, договоры, расчёты и финансы
+                    ('credit_operator', 'select, insert, update',
+                     array['borrowers', 'guarantors', 'loans', 'collaterals',
+                           'payment_schedule', 'borrower_financials']),
+                    ('loan_committee',  'select',
+                     array['loans', 'collaterals', 'payment_schedule',
+                           'borrower_financials']),
 
-                    -- аналитик: без ПДн и коммерческой тайны
-                    ('kiva_analyst', 'select',
-                     array['countries', 'regions', 'sectors', 'activities', 'field_partners',
-                           'loan_themes', 'loans', 'collaterals', 'payment_schedule',
-                           'v_borrowers_anon', 'mv_borrower_risk']),
+                    -- администратор: всё по данным
+                    ('db_admin',        'select, insert, update, delete',
+                     array['countries', 'regions', 'sectors', 'activities',
+                           'field_partners', 'loan_themes', 'borrowers', 'guarantors',
+                           'loans', 'collaterals', 'payment_schedule',
+                           'borrower_financials']),
 
-                    -- аудитор: только журнал
-                    ('kiva_auditor', 'select',
-                     array['audit_log'])
+                    -- представления для отчётов: всем четырём ролям
+                    ('credit_operator', 'select', array['v_borrowers_anon', 'mv_borrower_risk']),
+                    ('loan_committee',  'select', array['v_borrowers_anon', 'mv_borrower_risk']),
+                    ('credit_analyst',  'select', array['v_borrowers_anon', 'mv_borrower_risk']),
+                    ('db_admin',        'select', array['v_borrowers_anon', 'mv_borrower_risk']),
+
+                    -- журнал: только администратор и только на чтение
+                    ('db_admin',        'select', array['audit_log'])
                ) as access_matrix (role_name, privileges, objects)
     loop
         foreach v_object in array access_rule.objects
@@ -172,21 +199,28 @@ $$;
 
 set client_min_messages = warning;
 
--- Последовательности нужны для INSERT в таблицы с serial-ключами
-grant usage, select on all sequences in schema public to kiva_admin, kiva_officer;
+-- Комитету из карточек нужно только установить участников договора.
+-- Право на отдельные столбцы: select * from borrowers даст permission denied.
+revoke select on borrowers  from loan_committee;
+revoke select on guarantors from loan_committee;
+grant select (borrower_id, full_name)           on borrowers  to loan_committee;
+grant select (guarantor_id, loan_id, full_name) on guarantors to loan_committee;
 
--- Функция риска: администратору и кредитному специалисту.
--- Аналитик видит готовый результат в mv_borrower_risk.
-grant execute on function fn_credit_risk(integer) to kiva_admin, kiva_officer;
+-- Последовательности identity-ключей для INSERT
+grant usage, select on all sequences in schema public to credit_operator, db_admin;
+
+-- Функция риска. Аналитику нельзя: по внутреннему номеру клиента он
+-- узнал бы его риск в обход обезличивания.
+grant execute on function fn_credit_risk(integer) to credit_operator, loan_committee, db_admin;
 
 -- Статистика запросов (sql/stats.sql): текст чужих запросов в
 -- pg_stat_statements виден только членам pg_read_all_stats.
-grant pg_read_all_stats to kiva_admin, kiva_auditor;
+grant pg_read_all_stats to db_admin;
 
 do $$
 begin
     if to_regclass('public.pg_stat_statements') is not null then
-        grant select on public.pg_stat_statements to kiva_admin, kiva_auditor;
+        grant select on public.pg_stat_statements to db_admin;
     end if;
 end
 $$;
@@ -195,14 +229,14 @@ reset client_min_messages;
 
 
 -- ---------------------------------------------------------------------
--- 4. Проверка: итоговые права по таблицам и представлениям
+-- 5. Проверка: итоговые права по таблицам и представлениям
 -- ---------------------------------------------------------------------
--- Каждая проектная роль против каждого объекта схемы public;
--- в вывод попадают пары, где есть хотя бы SELECT.
+-- Каждая роль против каждого объекта схемы public; в вывод попадают пары,
+-- где есть SELECT на таблицу целиком или на часть столбцов.
 with project_roles as (
     select pg_roles.rolname as role_name
       from pg_roles
-     where pg_roles.rolname in ('kiva_admin', 'kiva_officer', 'kiva_analyst', 'kiva_auditor')
+     where pg_roles.rolname in ('credit_operator', 'loan_committee', 'credit_analyst', 'db_admin')
 ),
 public_relations as (
     select
@@ -218,15 +252,28 @@ public_relations as (
 select
     public_relations.relation_name as object,
     project_roles.role_name as role,
-    concat_ws(', ',
-        case when has_table_privilege(project_roles.role_name, public_relations.relation_oid, 'SELECT') then 'SELECT' end,
-        case when has_table_privilege(project_roles.role_name, public_relations.relation_oid, 'INSERT') then 'INSERT' end,
-        case when has_table_privilege(project_roles.role_name, public_relations.relation_oid, 'UPDATE') then 'UPDATE' end,
-        case when has_table_privilege(project_roles.role_name, public_relations.relation_oid, 'DELETE') then 'DELETE' end
-    ) as privileges
+    case
+        when has_table_privilege(project_roles.role_name, public_relations.relation_oid, 'SELECT')
+        then concat_ws(', ',
+                 'SELECT',
+                 case when has_table_privilege(project_roles.role_name, public_relations.relation_oid, 'INSERT') then 'INSERT' end,
+                 case when has_table_privilege(project_roles.role_name, public_relations.relation_oid, 'UPDATE') then 'UPDATE' end,
+                 case when has_table_privilege(project_roles.role_name, public_relations.relation_oid, 'DELETE') then 'DELETE' end)
+        -- право только на часть столбцов: перечисляем их
+        else 'SELECT (' || (
+                 select string_agg(pg_attribute.attname, ', ' order by pg_attribute.attnum)
+                 from pg_attribute
+                 where pg_attribute.attrelid = public_relations.relation_oid
+                   and pg_attribute.attnum > 0
+                   and not pg_attribute.attisdropped
+                   and has_column_privilege(project_roles.role_name, public_relations.relation_oid,
+                                            pg_attribute.attnum, 'SELECT')
+             ) || ')'
+    end as privileges
 from public_relations
 cross join project_roles
-where has_table_privilege(project_roles.role_name, public_relations.relation_oid, 'SELECT')
+-- true и при праве на таблицу целиком, и при праве на отдельные столбцы
+where has_any_column_privilege(project_roles.role_name, public_relations.relation_oid, 'SELECT')
 order by
     object,
     role;

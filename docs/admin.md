@@ -7,7 +7,7 @@
 | `docker-compose.yml` | PostgreSQL 16 с `pg_stat_statements` |
 | `docker/initdb/01_extensions.sql` | создание расширения при первом запуске |
 | `sql/triggers_functions.sql` | `fn_credit_risk`, триггер на 50% выручки, `audit_log` и триггеры аудита |
-| `sql/roles.sql` | роли, `REVOKE` с `PUBLIC`, права по матрице доступа |
+| `sql/roles.sql` | роли и права по `docs/analysis/access_matrix.md` |
 | `sql/stats.sql` | частые и долгие запросы, seq scan и index scan, индексы, размер таблиц |
 | `sql/demo_triggers.sql` | демонстрация ошибки триггера и журнала аудита |
 | `sql/demo_roles.sql` | демонстрация `permission denied` для каждой роли |
@@ -40,9 +40,9 @@ docker compose exec -T db psql -U postgres -d kiva -v ON_ERROR_STOP=1 -f /sql/<�
 
 1. `sql/schema.sql`
 2. загрузка данных (`python/etl_load.py`)
-3. `sql/views.sql`
-4. `sql/triggers_functions.sql`
-5. `refresh materialized view mv_borrower_risk;` (витрина пересчитывается уже с настоящей функцией риска)
+3. `sql/views.sql` (пока функции риска нет, ставит заглушку)
+4. `sql/triggers_functions.sql` (заменяет заглушку настоящей функцией)
+5. `refresh materialized view mv_borrower_risk;`
 6. `sql/indexes.sql`
 7. `sql/roles.sql`
 
@@ -60,20 +60,24 @@ alter table loans enable trigger user;
 
 ## Какие столбцы нужны скриптам
 
-`triggers_functions.sql` обращается к таблицам по именам столбцов. В начале скрипта стоит проверка: если чего-то нет, он останавливается и перечисляет, чего не хватает.
+`triggers_functions.sql` обращается к таблицам из `sql/schema.sql` по именам столбцов. В начале скрипта стоит проверка: если чего-то нет, он останавливается и перечисляет, чего не хватает.
 
 | Таблица | Столбцы |
 | --- | --- |
 | `borrowers` | `borrower_id` |
-| `borrower_financials` | `borrower_id`, `year`, `revenue` |
-| `loans` | `loan_id`, `borrower_id`, `loan_amount`, `posted_date`, `status` |
+| `borrower_financials` | `borrower_id`, `financial_year`, `revenue` |
+| `loans` | `loan_id`, `borrower_id`, `loan_amount`, `outstanding_amount`, `posted_date`, `disbursed_date` |
 | `guarantors` | любой первичный ключ |
 
-Погашенный займ: `loans.status = 'repaid'`. `fn_credit_risk` принимает `integer`. Заглушка в `views.sql` должна иметь ту же сигнатуру `fn_credit_risk(integer) returns text`, иначе `CREATE OR REPLACE` не заменит её, а создаст вторую функцию.
+Скрипты проверены на `schema.sql` и `views.sql` из ветки `analyst` с синтетическими данными на 20 тыс. заёмщиков и 23 тыс. займов.
 
 ## Функция риска `fn_credit_risk(borrower_id)`
 
-Долг: сумма займов заёмщика со статусом, отличным от `repaid`. Выручка: последний год, за который она есть в `borrower_financials`.
+Долг и выручка считаются так же, как в витрине `mv_borrower_risk`:
+
+- дата среза: `max(posted_date)` по всем займам;
+- долг: сумма `outstanding_amount` по займам, выданным не позже даты среза (`disbursed_date <= дата среза`);
+- выручка: за год даты среза, а если его нет, за последний год до него.
 
 | Долг / выручка | Риск |
 | --- | --- |
@@ -81,19 +85,21 @@ alter table loans enable trigger user;
 | от 0,25 до 0,5 | MEDIUM |
 | меньше 0,25 | LOW |
 
-Нет непогашенных займов: LOW. Есть долг, но нет выручки: HIGH. Заёмщика нет в базе: NULL.
+Нет долга: LOW. Есть долг, но нет выручки: HIGH. Заёмщика нет в базе: NULL.
 
-Порог 0,5 совпадает с правилом триггера: заёмщик с долгом больше половины выручки уже не получил бы новый займ.
+Порог 0,5 совпадает с правилом триггера: заёмщик с долгом больше половины выручки уже не получил бы новый займ. На тестовых данных `risk_level` в витрине совпал с расчётом по её же столбцам `total_debt` и `revenue` у всех заёмщиков.
 
-Функция ищет займы по `borrower_id`. Без индекса на `loans(borrower_id)` пересчёт `mv_borrower_risk` на 570 тыс. заёмщиков будет идти очень долго.
+Витрина вызывает функцию для каждого заёмщика. Чтобы не искать `max(posted_date)` по всей таблице на каждый вызов, функция считает дату среза один раз за транзакцию и хранит её в настройке `kiva.snapshot_date`. Займы заёмщика ищутся по индексу `loans_borrower_idx` из `schema.sql`. Пересчёт витрины на 20 тыс. заёмщиков занял 1,2 секунды.
+
+Сигнатура `fn_credit_risk(integer) returns text` совпадает с заглушкой из `views.sql`, поэтому `create or replace` заменяет заглушку, и витрина начинает считать настоящий риск после `refresh`.
 
 ## Триггер на 50% выручки
 
-`trg_loans_check_revenue`: `BEFORE INSERT OR UPDATE OF loan_amount, borrower_id, posted_date ON loans`.
+`trg_loans_check_revenue`: `before insert or update of loan_amount, borrower_id, posted_date on loans`.
 
 Займ отклоняется, если сумма больше 50% выручки заёмщика за год, предшествующий `posted_date`, или если выручки за этот год нет. Год считается от даты займа, а не от текущей даты: данные Kiva заканчиваются 2017 годом.
 
-Триггер срабатывает только при изменении суммы, заёмщика или даты. Смена статуса старого займа, который нарушает правило, проходит без ошибки.
+Триггер срабатывает только при изменении суммы, заёмщика или даты. Изменение остатка долга или даты выдачи у старого займа, который нарушает правило, проходит без ошибки.
 
 Ошибка выдаётся с кодом `23514` (`check_violation`), как у обычного `CHECK`. Приложение может отличить её от других ошибок и откатить транзакцию.
 
@@ -119,42 +125,50 @@ alter table loans enable trigger user;
 
 - одна функция `fn_audit_row()` на все таблицы; первичный ключ она находит по системному каталогу, так что от имён столбцов не зависит;
 - UPDATE без фактических изменений в журнал не пишется;
-- функция `SECURITY DEFINER`: пользователям не нужно право INSERT на `audit_log`, и вписать туда что-то вручную они не могут;
+- функция `SECURITY DEFINER`, её владелец `audit_owner`: роль без входа, которая владеет только журналом и этой функцией, как предлагает п. 4 матрицы доступа;
+- пользователям не нужно право INSERT на `audit_log`, и вписать туда что-то вручную они не могут;
 - пользователь берётся из `session_user`: внутри `SECURITY DEFINER` `current_user` равен владельцу функции;
-- `UPDATE`, `DELETE` и `TRUNCATE` на `audit_log` запрещены триггером даже владельцу.
+- `UPDATE`, `DELETE` и `TRUNCATE` на `audit_log` запрещены триггером даже суперпользователю.
 
-В `old_data` и `new_data` попадают паспортные данные и телефоны, поэтому читать журнал могут только `kiva_admin` и `kiva_auditor`.
+В `old_data` и `new_data` попадают паспортные данные и телефоны, поэтому читать журнал может только `db_admin`.
 
 ## Роли
 
+Роли и права взяты из `docs/analysis/access_matrix.md`.
+
 | Группа | Пользователь | Назначение |
 | --- | --- | --- |
-| `kiva_admin` | `admin_user` | администратор данных |
-| `kiva_officer` | `officer_user` | кредитный специалист |
-| `kiva_analyst` | `analyst_user` | аналитик |
-| `kiva_auditor` | `auditor_user` | аудитор |
+| `credit_operator` | `operator_user` | оформляет договоры, вносит данные клиентов и платежи |
+| `loan_committee` | `committee_user` | проверяет условия займа перед выдачей |
+| `credit_analyst` | `analyst_user` | строит отчёты без доступа к карточкам |
+| `db_admin` | `admin_user` | обслуживает базу, читает журнал изменений |
+| `audit_owner` | нет | владелец `audit_log` и `fn_audit_row` |
 
-Права выдаются групповым ролям, пользователи получают их через членство. Новому сотруднику достаточно `grant kiva_analyst to <логин>;`.
+Права выдаются групповым ролям, пользователи получают их через членство. Новому сотруднику достаточно `grant credit_operator to <логин>;`.
 
-| Объект | admin | officer | analyst | auditor |
+| Объект | operator | committee | analyst | admin |
 | --- | --- | --- | --- | --- |
-| `borrowers`, `guarantors`, `borrower_financials` | SIUD | SIU | нет | нет |
-| `loans`, `collaterals`, `payment_schedule` | SIUD | SIU | S | нет |
-| справочники | SIUD | S | S | нет |
-| `v_borrowers_anon`, `mv_borrower_risk` | S | S | S | нет |
-| `audit_log`, `pg_stat_statements` | S | нет | нет | S |
+| справочники | S | S | S | SIUD |
+| `borrowers` | SIU | S: `borrower_id`, `full_name` | нет | SIUD |
+| `guarantors` | SIU | S: `guarantor_id`, `loan_id`, `full_name` | нет | SIUD |
+| `loans`, `collaterals`, `payment_schedule`, `borrower_financials` | SIU | S | нет | SIUD |
+| `v_borrowers_anon`, `mv_borrower_risk` | S | S | S | S |
+| `audit_log`, `pg_stat_statements` | нет | нет | нет | S |
+| `fn_credit_risk` | да | да | нет | да |
 
 S = SELECT, I = INSERT, U = UPDATE, D = DELETE.
 
 Что сделано в `roles.sql`:
 
-- `REVOKE ALL ON DATABASE ... FROM PUBLIC`, подключаться могут только четыре роли;
-- `REVOKE CREATE ON SCHEMA public FROM PUBLIC`: создавать таблицы в `public` никто, кроме владельца, не может;
+- `revoke all on database ... from public`, подключаться могут только четыре роли;
+- `revoke create on schema public from public`: создавать таблицы в `public` никто, кроме владельца, не может;
 - со всех таблиц, последовательностей и функций проекта сняты права `PUBLIC`;
-- `USAGE` на схему выдан четырём ролям явно;
-- аналитик видит заёмщиков только через `v_borrowers_anon`: представление выполняется с правами владельца, доступ к `borrowers` ему не нужен;
+- `USAGE` на схему выдан ролям явно;
+- комитет видит в карточках только ФИО: право выдано на отдельные столбцы, `select *` и `select passport` дают `permission denied`;
+- аналитик видит заёмщиков только через `v_borrowers_anon` и `mv_borrower_risk`: представления выполняются с правами владельца, доступ к `borrowers` ему не нужен;
+- аналитику не выдан `execute` на `fn_credit_risk`: по внутреннему номеру клиента он узнал бы его риск в обход обезличивания;
 - `DELETE` есть только у администратора;
-- `kiva_admin` и `kiva_auditor` входят в `pg_read_all_stats`, чтобы видеть текст чужих запросов в `pg_stat_statements`.
+- `db_admin` входит в `pg_read_all_stats`, чтобы видеть текст чужих запросов в `pg_stat_statements`.
 
 Если `views.sql` ещё не выполнен, `roles.sql` не падает: права на отсутствующие объекты пропускаются с NOTICE. После `views.sql` скрипт запускают ещё раз.
 
@@ -171,7 +185,7 @@ S = SELECT, I = INSERT, U = UPDATE, D = DELETE.
 5. размер таблиц: данные, индексы, всего; размер базы;
 6. попадание в кэш по таблицам и индексам.
 
-`pg_stat_statements.track = all` в `docker-compose.yml`: в статистику попадают и запросы внутри функций, например три запроса `fn_credit_risk`.
+`pg_stat_statements.track = all` в `docker-compose.yml`: в статистику попадают и запросы внутри функций, например запросы `fn_credit_risk`.
 
 Перед замером «до/после индексов» статистику сбрасывают: `select pg_stat_statements_reset(); select pg_stat_reset();`.
 
@@ -192,10 +206,11 @@ docker compose exec -T db psql -U postgres -d kiva -f /sql/demo_roles.sql
 
 | Файл | Что на нём |
 | --- | --- |
-| `01_analyst_permission_denied.png` | аналитик: ПДн, финансы, изменение займов, журнал, функция риска |
-| `02_officer_permission_denied.png` | кредитный специалист: удаление, журнал, справочники, `CREATE TABLE` |
-| `03_auditor_admin_permission_denied.png` | аудитор и администратор не могут изменить журнал и создать роль; владельцу удалить записи журнала не даёт триггер |
-| `04_trigger_loan_over_50_percent.png` | триггер отклоняет UPDATE и INSERT сверх 50% и займ без выручки за прошлый год |
-| `05_audit_log.png` | изменения `officer_user` в журнале глазами `auditor_user` |
+| `01_analyst_permission_denied.png` | аналитик читает витрину, но не карточки, договоры, финансы, журнал и функцию риска |
+| `02_committee_column_access.png` | комитет видит ФИО и риск, но не паспорт, и не может менять договоры |
+| `03_operator_permission_denied.png` | оператор не может удалять, читать журнал, менять справочники и создавать таблицы |
+| `04_admin_audit_log_readonly.png` | администратор не может изменить журнал и создать роль; суперпользователю удалить записи журнала не даёт триггер |
+| `05_trigger_loan_over_50_percent.png` | триггер отклоняет UPDATE и INSERT сверх 50% и займ без выручки за прошлый год |
+| `06_audit_log.png` | изменения `operator_user` в журнале глазами `admin_user` |
 
-Скриншоты сняты на тестовой схеме с синтетическими данными до готовности `schema.sql`. После полной загрузки их снимают заново теми же скриптами.
+Скриншоты сняты на `schema.sql` и `views.sql` из ветки `analyst` с синтетическими данными. После полной загрузки их снимают заново теми же скриптами.

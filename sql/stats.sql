@@ -11,7 +11,7 @@
 -- pg_stat_statements подключён в docker-compose.yml
 -- (shared_preload_libraries) и создаётся в docker/initdb/01_extensions.sql.
 -- Чтобы видеть текст запросов других пользователей, нужна роль
--- pg_read_all_stats (выдаётся kiva_admin и kiva_auditor в roles.sql).
+-- pg_read_all_stats (выдаётся db_admin в roles.sql).
 --
 -- Сбросить накопленную статистику перед замером:
 --   select pg_stat_statements_reset();   -- запросы
