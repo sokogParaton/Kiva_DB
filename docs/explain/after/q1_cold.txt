@@ -1,0 +1,69 @@
+GroupAggregate  (cost=7.93..32.75 rows=5 width=58) (actual time=0.123..0.126 rows=5 loops=1)
+  Group Key: borrower_financials.net_profit, borrower_financials.borrower_id, borrowers.anon_id
+  Buffers: shared hit=24 read=38
+  I/O Timings: shared read=0.063
+  CTE snapshot
+    ->  Result  (cost=0.45..0.46 rows=1 width=4) (actual time=0.009..0.010 rows=1 loops=1)
+          Buffers: shared hit=1 read=3
+          I/O Timings: shared read=0.005
+          InitPlan 1 (returns $0)
+            ->  Limit  (cost=0.42..0.45 rows=1 width=4) (actual time=0.008..0.008 rows=1 loops=1)
+                  Buffers: shared hit=1 read=3
+                  I/O Timings: shared read=0.005
+                  ->  Index Only Scan Backward using loans_posted_date_idx on loans loans_1  (cost=0.42..14134.51 rows=671205 width=4) (actual time=0.008..0.008 rows=1 loops=1)
+                        Index Cond: (posted_date IS NOT NULL)
+                        Heap Fetches: 0
+                        Buffers: shared hit=1 read=3
+                        I/O Timings: shared read=0.005
+  InitPlan 3 (returns $2)
+    ->  CTE Scan on snapshot  (cost=0.00..0.02 rows=1 width=4) (actual time=0.000..0.000 rows=1 loops=1)
+  ->  Incremental Sort  (cost=7.45..32.16 rows=5 width=30) (actual time=0.119..0.120 rows=6 loops=1)
+        Sort Key: borrower_financials.net_profit DESC, borrower_financials.borrower_id, borrowers.anon_id
+        Presorted Key: borrower_financials.net_profit, borrower_financials.borrower_id
+        Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 25kB  Peak Memory: 25kB
+        Buffers: shared hit=24 read=38
+        I/O Timings: shared read=0.063
+        ->  Nested Loop Left Join  (cost=1.32..31.94 rows=5 width=30) (actual time=0.049..0.109 rows=6 loops=1)
+              Buffers: shared hit=15 read=38
+              I/O Timings: shared read=0.063
+              ->  Nested Loop  (cost=0.89..16.62 rows=5 width=26) (actual time=0.039..0.072 rows=5 loops=1)
+                    Buffers: shared hit=8 read=24
+                    I/O Timings: shared read=0.040
+                    ->  Limit  (cost=0.45..1.25 rows=5 width=10) (actual time=0.028..0.037 rows=5 loops=1)
+                          Buffers: shared hit=1 read=11
+                          I/O Timings: shared read=0.018
+                          InitPlan 4 (returns $3)
+                            ->  CTE Scan on snapshot snapshot_1  (cost=0.00..0.02 rows=1 width=32) (actual time=0.013..0.013 rows=1 loops=1)
+                                  Buffers: shared hit=1 read=3
+                                  I/O Timings: shared read=0.005
+                          ->  Index Scan using borrower_financials_year_profit_idx on borrower_financials  (cost=0.43..55671.95 rows=347603 width=10) (actual time=0.028..0.036 rows=5 loops=1)
+                                Index Cond: ((financial_year)::numeric = $3)
+                                Buffers: shared hit=1 read=11
+                                I/O Timings: shared read=0.018
+                    ->  Memoize  (cost=0.43..8.45 rows=1 width=20) (actual time=0.007..0.007 rows=1 loops=5)
+                          Cache Key: borrower_financials.borrower_id
+                          Cache Mode: logical
+                          Hits: 0  Misses: 5  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                          Buffers: shared hit=7 read=13
+                          I/O Timings: shared read=0.022
+                          ->  Index Scan using borrowers_pkey on borrowers  (cost=0.42..8.44 rows=1 width=20) (actual time=0.006..0.006 rows=1 loops=5)
+                                Index Cond: (borrower_id = borrower_financials.borrower_id)
+                                Buffers: shared hit=7 read=13
+                                I/O Timings: shared read=0.022
+              ->  Memoize  (cost=0.43..8.46 rows=1 width=8) (actual time=0.006..0.007 rows=1 loops=5)
+                    Cache Key: borrower_financials.borrower_id
+                    Cache Mode: logical
+                    Hits: 0  Misses: 5  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                    Buffers: shared hit=7 read=14
+                    I/O Timings: shared read=0.023
+                    ->  Index Scan using loans_borrower_idx on loans  (cost=0.42..8.45 rows=1 width=8) (actual time=0.006..0.007 rows=1 loops=5)
+                          Index Cond: (borrower_id = borrower_financials.borrower_id)
+                          Filter: (disbursed_date <= $2)
+                          Rows Removed by Filter: 0
+                          Buffers: shared hit=7 read=14
+                          I/O Timings: shared read=0.023
+Planning:
+  Buffers: shared hit=253 read=56 dirtied=9
+  I/O Timings: shared read=0.250
+Planning Time: 0.886 ms
+Execution Time: 0.180 ms

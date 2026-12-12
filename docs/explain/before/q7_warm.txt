@@ -1,0 +1,51 @@
+Sort  (cost=29223.05..29223.98 rows=372 width=67) (actual time=34.550..35.233 rows=153 loops=1)
+  Sort Key: (sum((loans.loan_amount - loans.funded_amount))) DESC, field_partners.partner_id
+  Sort Method: quicksort  Memory: 35kB
+  Buffers: shared hit=19024
+  InitPlan 1 (returns $1)
+    ->  Finalize Aggregate  (cost=13992.08..13992.09 rows=1 width=4) (actual time=18.825..18.833 rows=1 loops=1)
+          Buffers: shared hit=9496
+          ->  Gather  (cost=13991.86..13992.07 rows=2 width=4) (actual time=18.783..18.826 rows=3 loops=1)
+                Workers Planned: 2
+                Workers Launched: 2
+                Buffers: shared hit=9496
+                ->  Partial Aggregate  (cost=12991.86..12991.87 rows=1 width=4) (actual time=17.607..17.607 rows=1 loops=3)
+                      Buffers: shared hit=9496
+                      ->  Parallel Seq Scan on loans loans_1  (cost=0.00..12292.69 rows=279669 width=4) (actual time=0.002..7.338 rows=223735 loops=3)
+                            Buffers: shared hit=9496
+  ->  Finalize GroupAggregate  (cost=15116.18..15215.08 rows=372 width=67) (actual time=34.402..35.189 rows=153 loops=1)
+        Group Key: field_partners.partner_id
+        Buffers: shared hit=19021
+        ->  Gather Merge  (cost=15116.18..15202.99 rows=744 width=67) (actual time=34.398..35.095 rows=387 loops=1)
+              Workers Planned: 2
+              Params Evaluated: $1
+              Workers Launched: 2
+              Buffers: shared hit=19021
+              ->  Sort  (cost=14116.16..14117.09 rows=372 width=67) (actual time=13.979..13.982 rows=129 loops=3)
+                    Sort Key: field_partners.partner_id
+                    Sort Method: quicksort  Memory: 41kB
+                    Buffers: shared hit=9525
+                    Worker 0:  Sort Method: quicksort  Memory: 40kB
+                    Worker 1:  Sort Method: quicksort  Memory: 41kB
+                    ->  Partial HashAggregate  (cost=14095.62..14100.27 rows=372 width=67) (actual time=13.941..13.958 rows=129 loops=3)
+                          Group Key: field_partners.partner_id
+                          Batches: 1  Memory Usage: 93kB
+                          Buffers: shared hit=9511
+                          Worker 0:  Batches: 1  Memory Usage: 93kB
+                          Worker 1:  Batches: 1  Memory Usage: 93kB
+                          ->  Hash Join  (cost=11.37..13784.88 rows=31074 width=36) (actual time=10.191..13.574 rows=3276 loops=3)
+                                Hash Cond: (loans.partner_id = field_partners.partner_id)
+                                Buffers: shared hit=9511
+                                ->  Parallel Seq Scan on loans  (cost=0.00..13691.03 rows=31074 width=13) (actual time=10.121..13.265 rows=3451 loops=3)
+                                      Filter: ((posted_date >= $1) AND (funded_amount < loan_amount))
+                                      Rows Removed by Filter: 220284
+                                      Buffers: shared hit=9496
+                                ->  Hash  (cost=6.72..6.72 rows=372 width=27) (actual time=0.059..0.059 rows=372 loops=3)
+                                      Buckets: 1024  Batches: 1  Memory Usage: 29kB
+                                      Buffers: shared hit=9
+                                      ->  Seq Scan on field_partners  (cost=0.00..6.72 rows=372 width=27) (actual time=0.029..0.038 rows=372 loops=3)
+                                            Buffers: shared hit=9
+Planning:
+  Buffers: shared hit=208
+Planning Time: 0.359 ms
+Execution Time: 35.281 ms

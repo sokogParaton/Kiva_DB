@@ -1,0 +1,67 @@
+GroupAggregate  (cost=41391.39..41416.04 rows=5 width=58) (actual time=81.901..83.126 rows=5 loops=1)
+  Group Key: borrower_financials.net_profit, borrower_financials.borrower_id, borrowers.anon_id
+  Buffers: shared hit=22911
+  CTE snapshot
+    ->  Finalize Aggregate  (cost=13992.08..13992.09 rows=1 width=4) (actual time=17.782..17.795 rows=1 loops=1)
+          Buffers: shared hit=9496
+          ->  Gather  (cost=13991.86..13992.07 rows=2 width=4) (actual time=17.746..17.792 rows=3 loops=1)
+                Workers Planned: 2
+                Workers Launched: 2
+                Buffers: shared hit=9496
+                ->  Partial Aggregate  (cost=12991.86..12991.87 rows=1 width=4) (actual time=16.657..16.657 rows=1 loops=3)
+                      Buffers: shared hit=9496
+                      ->  Parallel Seq Scan on loans loans_1  (cost=0.00..12292.69 rows=279669 width=4) (actual time=0.001..7.100 rows=223735 loops=3)
+                            Buffers: shared hit=9496
+  InitPlan 2 (returns $2)
+    ->  CTE Scan on snapshot  (cost=0.00..0.02 rows=1 width=4) (actual time=0.001..0.001 rows=1 loops=1)
+  ->  Incremental Sort  (cost=27399.29..27423.82 rows=5 width=30) (actual time=81.896..83.107 rows=6 loops=1)
+        Sort Key: borrower_financials.net_profit DESC, borrower_financials.borrower_id, borrowers.anon_id
+        Presorted Key: borrower_financials.net_profit, borrower_financials.borrower_id
+        Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 25kB  Peak Memory: 25kB
+        Buffers: shared hit=22911
+        ->  Nested Loop Left Join  (cost=27393.20..27423.60 rows=5 width=30) (actual time=81.856..83.099 rows=6 loops=1)
+              Buffers: shared hit=22908
+              ->  Nested Loop  (cost=27392.76..27408.28 rows=5 width=26) (actual time=81.845..83.072 rows=5 loops=1)
+                    Buffers: shared hit=22887
+                    ->  Limit  (cost=27392.33..27392.91 rows=5 width=10) (actual time=81.815..83.027 rows=5 loops=1)
+                          Buffers: shared hit=22867
+                          InitPlan 3 (returns $3)
+                            ->  CTE Scan on snapshot snapshot_1  (cost=0.00..0.02 rows=1 width=32) (actual time=17.788..17.788 rows=1 loops=1)
+                                  Buffers: shared hit=9496
+                          ->  Gather Merge  (cost=27392.31..28406.21 rows=8690 width=10) (actual time=81.814..83.025 rows=5 loops=1)
+                                Workers Planned: 2
+                                Params Evaluated: $3
+                                Workers Launched: 2
+                                Buffers: shared hit=22867
+                                ->  Sort  (cost=26392.28..26403.14 rows=4345 width=10) (actual time=62.812..62.812 rows=4 loops=3)
+                                      Sort Key: borrower_financials.net_profit DESC, borrower_financials.borrower_id
+                                      Sort Method: top-N heapsort  Memory: 25kB
+                                      Buffers: shared hit=13371
+                                      Worker 0:  Sort Method: top-N heapsort  Memory: 25kB
+                                      Worker 1:  Sort Method: top-N heapsort  Memory: 25kB
+                                      ->  Parallel Seq Scan on borrower_financials  (cost=0.00..26320.11 rows=4345 width=10) (actual time=0.006..50.949 rows=190214 loops=3)
+                                            Filter: ((financial_year)::numeric = $3)
+                                            Rows Removed by Filter: 504992
+                                            Buffers: shared hit=13285
+                    ->  Memoize  (cost=0.43..8.45 rows=1 width=20) (actual time=0.009..0.009 rows=1 loops=5)
+                          Cache Key: borrower_financials.borrower_id
+                          Cache Mode: logical
+                          Hits: 0  Misses: 5  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                          Buffers: shared hit=20
+                          ->  Index Scan using borrowers_pkey on borrowers  (cost=0.42..8.44 rows=1 width=20) (actual time=0.008..0.008 rows=1 loops=5)
+                                Index Cond: (borrower_id = borrower_financials.borrower_id)
+                                Buffers: shared hit=20
+              ->  Memoize  (cost=0.43..8.46 rows=1 width=8) (actual time=0.005..0.005 rows=1 loops=5)
+                    Cache Key: borrower_financials.borrower_id
+                    Cache Mode: logical
+                    Hits: 0  Misses: 5  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                    Buffers: shared hit=21
+                    ->  Index Scan using loans_borrower_idx on loans  (cost=0.42..8.45 rows=1 width=8) (actual time=0.004..0.005 rows=1 loops=5)
+                          Index Cond: (borrower_id = borrower_financials.borrower_id)
+                          Filter: (disbursed_date <= $2)
+                          Rows Removed by Filter: 0
+                          Buffers: shared hit=21
+Planning:
+  Buffers: shared hit=261
+Planning Time: 0.494 ms
+Execution Time: 83.172 ms
