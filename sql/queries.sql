@@ -1,9 +1,12 @@
 -- 1. Пять заёмщиков с самой высокой чистой прибылью за последний год данных.
 -- Сначала выбираем пятёрку, затем суммируем остатки по всем годам выдачи.
-with top_borrowers as (
+with snapshot as (
+    select max(posted_date) as as_of from loans
+),
+top_borrowers as (
     select borrower_id, net_profit
     from borrower_financials
-    where financial_year = (select extract(year from max(posted_date)) from loans)
+    where financial_year = (select extract(year from as_of) from snapshot)
     order by net_profit desc, borrower_id
     limit 5
 )
@@ -13,7 +16,9 @@ select
     coalesce(sum(loans.outstanding_amount), 0) as total_debt
 from top_borrowers
 join borrowers using (borrower_id)
-left join loans using (borrower_id)
+left join loans
+    on loans.borrower_id = top_borrowers.borrower_id
+    and loans.disbursed_date <= (select as_of from snapshot)
 group by top_borrowers.borrower_id, borrowers.anon_id, top_borrowers.net_profit
 order by top_borrowers.net_profit desc, top_borrowers.borrower_id;
 
@@ -22,14 +27,14 @@ order by top_borrowers.net_profit desc, top_borrowers.borrower_id;
 select
     loans.loan_id,
     loans.loan_amount,
-    coalesce(security.total_value, 0) as collateral_amount
+    coalesce(collateral_by_loan.total_value, 0) as collateral_amount
 from loans
 left join (
     select loan_id, sum(collateral_value) as total_value
     from collaterals
     group by loan_id
-) as security using (loan_id)
-where coalesce(security.total_value, 0) < loans.loan_amount * 0.80
+) as collateral_by_loan using (loan_id)
+where coalesce(collateral_by_loan.total_value, 0) < loans.loan_amount * 0.80
 order by loans.loan_id;
 
 -- 3. Сколько займов выдали в каждой стране к последней дате публикации?

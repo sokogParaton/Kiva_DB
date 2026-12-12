@@ -31,6 +31,7 @@ debt_by_borrower as (
         sum(outstanding_amount) as total_debt
     from loans
     where outstanding_amount > 0
+        and disbursed_date <= (select as_of from snapshot)
     group by borrower_id
 )
 select
