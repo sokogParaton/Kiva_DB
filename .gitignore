@@ -1,0 +1,16 @@
+# Сырые CSV Kiva (около 230 МБ, ограничение GitHub 100 МБ на файл)
+data/raw/
+
+# Выгрузки и отчёты, которые пересобираются скриптами
+reports/
+*.csv
+!docs/explain/**/summary.csv
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Локальные настройки
+.env
+.DS_Store
