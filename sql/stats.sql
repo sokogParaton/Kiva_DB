@@ -14,146 +14,182 @@
 -- pg_read_all_stats (выдаётся kiva_admin и kiva_auditor в roles.sql).
 --
 -- Сбросить накопленную статистику перед замером:
---   SELECT pg_stat_statements_reset();   -- запросы
---   SELECT pg_stat_reset();              -- счётчики таблиц и индексов
+--   select pg_stat_statements_reset();   -- запросы
+--   select pg_stat_reset();              -- счётчики таблиц и индексов
 -- =====================================================================
 
-SET client_min_messages = warning;
-CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
-RESET client_min_messages;
+set client_min_messages = warning;
+create extension if not exists pg_stat_statements;
+reset client_min_messages;
+
+-- В pg_stat_statements лежит статистика всех баз кластера;
+-- в запросах 1-2 оставляем только текущую базу.
 
 -- ---------------------------------------------------------------------
 -- 1. ТОП-10 самых частых запросов
 -- ---------------------------------------------------------------------
-SELECT s.calls,
-       round(s.total_exec_time::numeric, 1)                  AS total_ms,
-       round(s.mean_exec_time::numeric, 2)                   AS mean_ms,
-       s.rows,
-       r.rolname                                             AS role,
-       left(regexp_replace(s.query, '\s+', ' ', 'g'), 100)   AS query
-  FROM pg_stat_statements s
-  JOIN pg_database d ON d.oid = s.dbid AND d.datname = current_database()
-  LEFT JOIN pg_roles r ON r.oid = s.userid
- ORDER BY s.calls DESC
- LIMIT 10;
+select
+    query_stats.calls,
+    round(query_stats.total_exec_time::numeric, 1) as total_ms,
+    round(query_stats.mean_exec_time::numeric, 2) as mean_ms,
+    query_stats.rows,
+    pg_roles.rolname as role,
+    left(regexp_replace(query_stats.query, '\s+', ' ', 'g'), 100) as query
+from pg_stat_statements as query_stats
+-- left join: роль могли удалить, а статистика по ней осталась
+left join pg_roles
+    on pg_roles.oid = query_stats.userid
+where query_stats.dbid = (select oid from pg_database where datname = current_database())
+order by query_stats.calls desc
+limit 10;
 
 -- ---------------------------------------------------------------------
 -- 2а. ТОП-10 по суммарному времени: что сильнее всего нагружает сервер
 -- ---------------------------------------------------------------------
-SELECT round(s.total_exec_time::numeric, 1)                  AS total_ms,
-       round((100 * s.total_exec_time
-              / nullif(sum(s.total_exec_time) OVER (), 0))::numeric, 1) AS pct_of_all,
-       s.calls,
-       round(s.mean_exec_time::numeric, 2)                   AS mean_ms,
-       s.shared_blks_hit                                     AS blks_hit,
-       s.shared_blks_read                                    AS blks_read,
-       left(regexp_replace(s.query, '\s+', ' ', 'g'), 100)   AS query
-  FROM pg_stat_statements s
-  JOIN pg_database d ON d.oid = s.dbid AND d.datname = current_database()
- ORDER BY s.total_exec_time DESC
- LIMIT 10;
+select
+    round(query_stats.total_exec_time::numeric, 1) as total_ms,
+    -- доля от времени всех запросов базы; sum() over () считается до limit
+    round(
+        (100 * query_stats.total_exec_time
+         / nullif(sum(query_stats.total_exec_time) over (), 0))::numeric,
+        1
+    ) as pct_of_all,
+    query_stats.calls,
+    round(query_stats.mean_exec_time::numeric, 2) as mean_ms,
+    query_stats.shared_blks_hit as blks_hit,
+    query_stats.shared_blks_read as blks_read,
+    left(regexp_replace(query_stats.query, '\s+', ' ', 'g'), 100) as query
+from pg_stat_statements as query_stats
+where query_stats.dbid = (select oid from pg_database where datname = current_database())
+order by query_stats.total_exec_time desc
+limit 10;
 
 -- ---------------------------------------------------------------------
 -- 2б. ТОП-10 по среднему времени одного вызова: самые медленные запросы
 -- ---------------------------------------------------------------------
-SELECT round(s.mean_exec_time::numeric, 2)                   AS mean_ms,
-       round(s.max_exec_time::numeric, 2)                    AS max_ms,
-       round(s.stddev_exec_time::numeric, 2)                 AS stddev_ms,
-       s.calls,
-       s.rows / nullif(s.calls, 0)                           AS rows_per_call,
-       left(regexp_replace(s.query, '\s+', ' ', 'g'), 100)   AS query
-  FROM pg_stat_statements s
-  JOIN pg_database d ON d.oid = s.dbid AND d.datname = current_database()
- WHERE s.calls > 0
- ORDER BY s.mean_exec_time DESC
- LIMIT 10;
+select
+    round(query_stats.mean_exec_time::numeric, 2) as mean_ms,
+    round(query_stats.max_exec_time::numeric, 2) as max_ms,
+    round(query_stats.stddev_exec_time::numeric, 2) as stddev_ms,
+    query_stats.calls,
+    query_stats.rows / nullif(query_stats.calls, 0) as rows_per_call,
+    left(regexp_replace(query_stats.query, '\s+', ' ', 'g'), 100) as query
+from pg_stat_statements as query_stats
+where query_stats.dbid = (select oid from pg_database where datname = current_database())
+  and query_stats.calls > 0
+order by query_stats.mean_exec_time desc
+limit 10;
 
 -- ---------------------------------------------------------------------
 -- 3. Seq scan и index scan по таблицам.
 --    Большая таблица с большим seq_scan и малой долей index scan:
 --    кандидат на индекс.
 -- ---------------------------------------------------------------------
-SELECT t.relname                                             AS table_name,
-       t.n_live_tup                                          AS live_rows,
-       t.seq_scan,
-       t.seq_tup_read,
-       coalesce(t.idx_scan, 0)                               AS idx_scan,
-       round(100.0 * coalesce(t.idx_scan, 0)
-             / nullif(t.seq_scan + coalesce(t.idx_scan, 0), 0), 1) AS idx_scan_pct,
-       t.n_tup_ins                                           AS inserted,
-       t.n_tup_upd                                           AS updated,
-       t.n_tup_del                                           AS deleted,
-       t.n_dead_tup                                          AS dead_rows,
-       greatest(t.last_vacuum, t.last_autovacuum)::timestamp(0)   AS last_vacuum,
-       greatest(t.last_analyze, t.last_autoanalyze)::timestamp(0) AS last_analyze
-  FROM pg_stat_user_tables t
- WHERE t.schemaname = 'public'
- ORDER BY t.seq_tup_read DESC;
+select
+    pg_stat_user_tables.relname as table_name,
+    pg_stat_user_tables.n_live_tup as live_rows,
+    pg_stat_user_tables.seq_scan,
+    pg_stat_user_tables.seq_tup_read,
+    -- idx_scan равен null у таблиц без индексов
+    coalesce(pg_stat_user_tables.idx_scan, 0) as idx_scan,
+    round(
+        100.0 * coalesce(pg_stat_user_tables.idx_scan, 0)
+        / nullif(pg_stat_user_tables.seq_scan + coalesce(pg_stat_user_tables.idx_scan, 0), 0),
+        1
+    ) as idx_scan_pct,
+    pg_stat_user_tables.n_tup_ins as inserted,
+    pg_stat_user_tables.n_tup_upd as updated,
+    pg_stat_user_tables.n_tup_del as deleted,
+    pg_stat_user_tables.n_dead_tup as dead_rows,
+    greatest(pg_stat_user_tables.last_vacuum, pg_stat_user_tables.last_autovacuum)::timestamp(0) as last_vacuum,
+    greatest(pg_stat_user_tables.last_analyze, pg_stat_user_tables.last_autoanalyze)::timestamp(0) as last_analyze
+from pg_stat_user_tables
+where pg_stat_user_tables.schemaname = 'public'
+order by pg_stat_user_tables.seq_tup_read desc;
 
 -- ---------------------------------------------------------------------
 -- 4а. Использование индексов
 -- ---------------------------------------------------------------------
-SELECT i.relname                                             AS table_name,
-       i.indexrelname                                        AS index_name,
-       i.idx_scan,
-       i.idx_tup_read,
-       i.idx_tup_fetch,
-       pg_size_pretty(pg_relation_size(i.indexrelid))        AS index_size,
-       x.indisunique                                         AS is_unique,
-       x.indisprimary                                        AS is_pk
-  FROM pg_stat_user_indexes i
-  JOIN pg_index x ON x.indexrelid = i.indexrelid
- WHERE i.schemaname = 'public'
- ORDER BY i.relname, i.idx_scan DESC;
+select
+    index_stats.relname as table_name,
+    index_stats.indexrelname as index_name,
+    index_stats.idx_scan,
+    index_stats.idx_tup_read,
+    index_stats.idx_tup_fetch,
+    pg_size_pretty(pg_relation_size(index_stats.indexrelid)) as index_size,
+    pg_index.indisunique as is_unique,
+    pg_index.indisprimary as is_pk
+from pg_stat_user_indexes as index_stats
+join pg_index
+    on pg_index.indexrelid = index_stats.indexrelid
+where index_stats.schemaname = 'public'
+order by
+    table_name,
+    index_stats.idx_scan desc;
 
 -- ---------------------------------------------------------------------
 -- 4б. Индексы, которые ни разу не использовались с последнего сброса.
 --     PK и UNIQUE не показываем: они держат ограничения, даже если по
 --     ним не ищут.
 -- ---------------------------------------------------------------------
-SELECT i.relname                                             AS table_name,
-       i.indexrelname                                        AS index_name,
-       pg_size_pretty(pg_relation_size(i.indexrelid))        AS index_size
-  FROM pg_stat_user_indexes i
-  JOIN pg_index x ON x.indexrelid = i.indexrelid
- WHERE i.schemaname = 'public'
-   AND i.idx_scan = 0
-   AND NOT x.indisunique
- ORDER BY pg_relation_size(i.indexrelid) DESC;
+select
+    index_stats.relname as table_name,
+    index_stats.indexrelname as index_name,
+    pg_size_pretty(pg_relation_size(index_stats.indexrelid)) as index_size
+from pg_stat_user_indexes as index_stats
+join pg_index
+    on pg_index.indexrelid = index_stats.indexrelid
+where index_stats.schemaname = 'public'
+  and index_stats.idx_scan = 0
+  and not pg_index.indisunique
+order by pg_relation_size(index_stats.indexrelid) desc;
 
 -- ---------------------------------------------------------------------
 -- 5. Размер таблиц на диске
 --    total = данные + индексы + TOAST
 -- ---------------------------------------------------------------------
-SELECT c.relname                                             AS table_name,
-       CASE c.relkind WHEN 'r' THEN 'table'
-                      WHEN 'm' THEN 'matview'
-                      WHEN 'p' THEN 'partitioned' END        AS kind,
-       CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint END AS approx_rows,
-       pg_size_pretty(pg_table_size(c.oid))                  AS data_size,
-       pg_size_pretty(pg_indexes_size(c.oid))                AS indexes_size,
-       pg_size_pretty(pg_total_relation_size(c.oid))         AS total_size
-  FROM pg_class c
-  JOIN pg_namespace n ON n.oid = c.relnamespace
- WHERE n.nspname = 'public'
-   AND c.relkind IN ('r', 'm', 'p')
- ORDER BY pg_total_relation_size(c.oid) DESC;
+select
+    pg_class.relname as table_name,
+    case pg_class.relkind
+        when 'r' then 'table'
+        when 'm' then 'matview'
+        when 'p' then 'partitioned'
+    end as kind,
+    -- reltuples = -1, пока таблицу ни разу не анализировали
+    case when pg_class.reltuples >= 0 then pg_class.reltuples::bigint end as approx_rows,
+    pg_size_pretty(pg_table_size(pg_class.oid)) as data_size,
+    pg_size_pretty(pg_indexes_size(pg_class.oid)) as indexes_size,
+    pg_size_pretty(pg_total_relation_size(pg_class.oid)) as total_size
+from pg_class
+join pg_namespace
+    on pg_namespace.oid = pg_class.relnamespace
+where pg_namespace.nspname = 'public'
+  and pg_class.relkind in ('r', 'm', 'p')
+order by pg_total_relation_size(pg_class.oid) desc;
 
-SELECT current_database()                                    AS database,
-       pg_size_pretty(pg_database_size(current_database()))  AS database_size;
+select
+    current_database() as database,
+    pg_size_pretty(pg_database_size(current_database())) as database_size;
 
 -- ---------------------------------------------------------------------
 -- 6. Попадание в кэш (shared buffers). Для рабочей базы ожидаем > 99%.
 -- ---------------------------------------------------------------------
-SELECT t.relname                                             AS table_name,
-       t.heap_blks_read,
-       t.heap_blks_hit,
-       round(100.0 * t.heap_blks_hit
-             / nullif(t.heap_blks_hit + t.heap_blks_read, 0), 2) AS heap_hit_pct,
-       t.idx_blks_read,
-       t.idx_blks_hit,
-       round(100.0 * t.idx_blks_hit
-             / nullif(t.idx_blks_hit + t.idx_blks_read, 0), 2)   AS idx_hit_pct
-  FROM pg_statio_user_tables t
- WHERE t.schemaname = 'public'
- ORDER BY t.heap_blks_read + t.heap_blks_hit DESC;
+select
+    io_stats.relname as table_name,
+    io_stats.heap_blks_read,
+    io_stats.heap_blks_hit,
+    round(
+        100.0 * io_stats.heap_blks_hit
+        / nullif(io_stats.heap_blks_hit + io_stats.heap_blks_read, 0),
+        2
+    ) as heap_hit_pct,
+    io_stats.idx_blks_read,
+    io_stats.idx_blks_hit,
+    round(
+        100.0 * io_stats.idx_blks_hit
+        / nullif(io_stats.idx_blks_hit + io_stats.idx_blks_read, 0),
+        2
+    ) as idx_hit_pct
+from pg_statio_user_tables as io_stats
+where io_stats.schemaname = 'public'
+order by io_stats.heap_blks_read + io_stats.heap_blks_hit desc;

@@ -22,19 +22,23 @@
 -- Погашенный займ: loans.status = 'repaid'.
 -- =====================================================================
 
-SET client_min_messages = warning;
+set client_min_messages = warning;
 
 -- ---------------------------------------------------------------------
 -- 0. Проверка, что в схеме есть нужные таблицы и столбцы.
 --    Если чего-то нет, скрипт сразу останавливается и пишет, чего именно.
 -- ---------------------------------------------------------------------
-DO $$
-DECLARE
+do $$
+declare
     v_missing text;
-BEGIN
-    SELECT string_agg(r.tbl || '.' || r.col, ', ' ORDER BY r.tbl, r.col)
-      INTO v_missing
-      FROM (VALUES
+begin
+    select string_agg(
+               required.table_name || '.' || required.column_name,
+               ', '
+               order by required.table_name, required.column_name
+           )
+      into v_missing
+      from (values
                 ('borrowers',           'borrower_id'),
                 ('borrower_financials', 'borrower_id'),
                 ('borrower_financials', 'year'),
@@ -44,23 +48,25 @@ BEGIN
                 ('loans',               'loan_amount'),
                 ('loans',               'posted_date'),
                 ('loans',               'status')
-           ) AS r(tbl, col)
-     WHERE NOT EXISTS (SELECT 1
-                         FROM information_schema.columns c
-                        WHERE c.table_schema = 'public'
-                          AND c.table_name   = r.tbl
-                          AND c.column_name  = r.col);
+           ) as required (table_name, column_name)
+     where not exists (
+               select 1
+                 from information_schema.columns
+                where columns.table_schema = 'public'
+                  and columns.table_name   = required.table_name
+                  and columns.column_name  = required.column_name
+           );
 
-    IF to_regclass('public.guarantors') IS NULL THEN
+    if to_regclass('public.guarantors') is null then
         v_missing := concat_ws(', ', v_missing, 'guarantors');
-    END IF;
+    end if;
 
-    IF v_missing IS NOT NULL THEN
-        RAISE EXCEPTION 'В схеме public не хватает: %', v_missing
-            USING HINT = 'Сначала выполните sql/schema.sql. Если столбцы названы иначе, '
+    if v_missing is not null then
+        raise exception 'В схеме public не хватает: %', v_missing
+            using hint = 'Сначала выполните sql/schema.sql. Если столбцы названы иначе, '
                          'поправьте имена в sql/triggers_functions.sql.';
-    END IF;
-END
+    end if;
+end
 $$;
 
 
@@ -79,53 +85,58 @@ $$;
 --
 -- Функция читает loans по borrower_id; без индекса на loans(borrower_id)
 -- REFRESH mv_borrower_risk будет идти очень долго.
-CREATE OR REPLACE FUNCTION fn_credit_risk(p_borrower_id integer)
-RETURNS text
-LANGUAGE plpgsql
-STABLE
-AS $$
-DECLARE
+create or replace function fn_credit_risk(p_borrower_id integer)
+returns text
+language plpgsql
+stable
+as $$
+declare
     v_debt    numeric;
     v_revenue numeric;
     v_ratio   numeric;
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM borrowers WHERE borrower_id = p_borrower_id) THEN
-        RETURN NULL;
-    END IF;
+begin
+    if not exists (
+        select 1
+          from borrowers
+         where borrowers.borrower_id = p_borrower_id
+    ) then
+        return null;
+    end if;
 
-    SELECT coalesce(sum(l.loan_amount), 0)
-      INTO v_debt
-      FROM loans l
-     WHERE l.borrower_id = p_borrower_id
-       AND l.status IS DISTINCT FROM 'repaid';
+    -- status is distinct from: займ без статуса (null) тоже считаем долгом
+    select coalesce(sum(loans.loan_amount), 0)
+      into v_debt
+      from loans
+     where loans.borrower_id = p_borrower_id
+       and loans.status is distinct from 'repaid';
 
-    IF v_debt = 0 THEN
-        RETURN 'LOW';
-    END IF;
+    if v_debt = 0 then
+        return 'LOW';
+    end if;
 
-    SELECT f.revenue
-      INTO v_revenue
-      FROM borrower_financials f
-     WHERE f.borrower_id = p_borrower_id
-       AND f.revenue IS NOT NULL
-     ORDER BY f.year DESC
-     LIMIT 1;
+    select borrower_financials.revenue
+      into v_revenue
+      from borrower_financials
+     where borrower_financials.borrower_id = p_borrower_id
+       and borrower_financials.revenue is not null
+     order by borrower_financials.year desc
+     limit 1;
 
-    IF v_revenue IS NULL OR v_revenue <= 0 THEN
-        RETURN 'HIGH';
-    END IF;
+    if v_revenue is null or v_revenue <= 0 then
+        return 'HIGH';
+    end if;
 
     v_ratio := v_debt / v_revenue;
 
-    RETURN CASE
-               WHEN v_ratio > 0.5  THEN 'HIGH'
-               WHEN v_ratio > 0.25 THEN 'MEDIUM'
-               ELSE 'LOW'
-           END;
-END;
+    return case
+               when v_ratio > 0.5  then 'HIGH'
+               when v_ratio > 0.25 then 'MEDIUM'
+               else 'LOW'
+           end;
+end;
 $$;
 
-COMMENT ON FUNCTION fn_credit_risk(integer) IS
+comment on function fn_credit_risk(integer) is
     'Кредитный риск заёмщика по отношению непогашенного долга к выручке за последний год: HIGH > 0.5, MEDIUM > 0.25, иначе LOW';
 
 
@@ -137,191 +148,207 @@ COMMENT ON FUNCTION fn_credit_risk(integer) IS
 -- выручка за 2015 год. Если выручки за этот год нет, займ тоже не проходит:
 -- проверить правило не на чем.
 --
--- SECURITY DEFINER: проверка читает borrower_financials с правами владельца,
+-- security definer: проверка читает borrower_financials с правами владельца,
 -- поэтому работает для любой роли, которой разрешено писать в loans.
-CREATE OR REPLACE FUNCTION fn_check_loan_revenue()
-RETURNS trigger
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $$
-DECLARE
+create or replace function fn_check_loan_revenue()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
     v_year    integer;
     v_revenue numeric;
-BEGIN
+begin
     -- при UPDATE проверяем, только если изменилось что-то из участвующего в правиле
-    IF TG_OP = 'UPDATE'
-       AND NEW.loan_amount IS NOT DISTINCT FROM OLD.loan_amount
-       AND NEW.borrower_id IS NOT DISTINCT FROM OLD.borrower_id
-       AND NEW.posted_date IS NOT DISTINCT FROM OLD.posted_date THEN
-        RETURN NEW;
-    END IF;
+    if tg_op = 'UPDATE'
+       and new.loan_amount is not distinct from old.loan_amount
+       and new.borrower_id is not distinct from old.borrower_id
+       and new.posted_date is not distinct from old.posted_date then
+        return new;
+    end if;
 
-    v_year := extract(year FROM coalesce(NEW.posted_date, current_date))::integer - 1;
+    v_year := extract(year from coalesce(new.posted_date, current_date))::integer - 1;
 
-    SELECT f.revenue
-      INTO v_revenue
-      FROM borrower_financials f
-     WHERE f.borrower_id = NEW.borrower_id
-       AND f.year = v_year;
+    select borrower_financials.revenue
+      into v_revenue
+      from borrower_financials
+     where borrower_financials.borrower_id = new.borrower_id
+       and borrower_financials.year = v_year;
 
-    IF v_revenue IS NULL THEN
-        RAISE EXCEPTION 'Займ % отклонён: у заёмщика % нет выручки за % год',
-                        NEW.loan_id, NEW.borrower_id, v_year
-            USING ERRCODE = 'check_violation',
-                  HINT    = 'Сначала внесите выручку в borrower_financials.';
-    END IF;
+    if v_revenue is null then
+        raise exception 'Займ % отклонён: у заёмщика % нет выручки за % год',
+                        new.loan_id, new.borrower_id, v_year
+            using errcode = 'check_violation',
+                  hint    = 'Сначала внесите выручку в borrower_financials.';
+    end if;
 
-    IF NEW.loan_amount > v_revenue * 0.5 THEN
-        RAISE EXCEPTION 'Займ % отклонён: сумма % больше 50%% выручки заёмщика % за % год (выручка %, предел %)',
-                        NEW.loan_id, NEW.loan_amount, NEW.borrower_id, v_year,
+    -- предел округляем вниз до копеек, чтобы в сообщении он не оказался
+    -- больше настоящих 50%
+    if new.loan_amount > v_revenue * 0.5 then
+        raise exception 'Займ % отклонён: сумма % больше 50%% выручки заёмщика % за % год (выручка %, предел %)',
+                        new.loan_id, new.loan_amount, new.borrower_id, v_year,
                         v_revenue, trunc(v_revenue * 0.5, 2)
-            USING ERRCODE = 'check_violation';
-    END IF;
+            using errcode = 'check_violation';
+    end if;
 
-    RETURN NEW;
-END;
+    return new;
+end;
 $$;
 
-COMMENT ON FUNCTION fn_check_loan_revenue() IS
+comment on function fn_check_loan_revenue() is
     'BEFORE-триггер на loans: сумма займа не больше 50% выручки заёмщика за год, предшествующий дате займа';
 
-DROP TRIGGER IF EXISTS trg_loans_check_revenue ON loans;
-CREATE TRIGGER trg_loans_check_revenue
-    BEFORE INSERT OR UPDATE OF loan_amount, borrower_id, posted_date
-    ON loans
-    FOR EACH ROW
-    EXECUTE FUNCTION fn_check_loan_revenue();
+drop trigger if exists trg_loans_check_revenue on loans;
+create trigger trg_loans_check_revenue
+    before insert or update of loan_amount, borrower_id, posted_date
+    on loans
+    for each row
+    execute function fn_check_loan_revenue();
 
 
 -- =====================================================================
 -- 3. Журнал аудита
 -- =====================================================================
-CREATE TABLE IF NOT EXISTS audit_log (
-    audit_id       bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    changed_at     timestamptz NOT NULL DEFAULT clock_timestamp(),
-    db_user        text        NOT NULL DEFAULT session_user,
-    client_addr    inet                 DEFAULT inet_client_addr(),
+create table if not exists audit_log (
+    audit_id       bigint      generated always as identity primary key,
+    changed_at     timestamptz not null default clock_timestamp(),
+    db_user        text        not null default session_user,
+    client_addr    inet                 default inet_client_addr(),
     application    text,
-    table_name     text        NOT NULL,
-    operation      text        NOT NULL
-                   CHECK (operation IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')),
+    table_name     text        not null,
+    operation      text        not null
+                   check (operation in ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')),
     row_key        jsonb,      -- первичный ключ изменённой строки
     changed_fields text[],     -- для UPDATE: какие столбцы изменились
     old_data       jsonb,      -- строка до изменения (UPDATE, DELETE)
     new_data       jsonb       -- строка после изменения (INSERT, UPDATE)
 );
 
-COMMENT ON TABLE audit_log IS
+comment on table audit_log is
     'Журнал изменений borrowers, guarantors, borrower_financials, loans. Содержит ПДн в old_data/new_data, доступ только у администратора и аудитора';
-COMMENT ON COLUMN audit_log.db_user IS 'session_user: под кем подключились к БД';
+comment on column audit_log.db_user is 'session_user: под кем подключились к БД';
 
-CREATE INDEX IF NOT EXISTS ix_audit_log_table_time ON audit_log (table_name, changed_at);
-CREATE INDEX IF NOT EXISTS ix_audit_log_row_key    ON audit_log USING gin (row_key jsonb_path_ops);
+create index if not exists ix_audit_log_table_time on audit_log (table_name, changed_at);
+create index if not exists ix_audit_log_row_key    on audit_log using gin (row_key jsonb_path_ops);
 
 -- Одна функция на все таблицы. Пишет в audit_log с правами владельца
--- (SECURITY DEFINER), поэтому ролям, которые меняют данные, право INSERT
+-- (security definer), поэтому ролям, которые меняют данные, право INSERT
 -- на audit_log не нужно и подделать журнал они не могут.
--- Кто изменил, берётся из session_user: внутри SECURITY DEFINER current_user
+-- Кто изменил, берётся из session_user: внутри security definer current_user
 -- равен владельцу функции.
-CREATE OR REPLACE FUNCTION fn_audit_row()
-RETURNS trigger
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $$
-DECLARE
+create or replace function fn_audit_row()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
     v_old     jsonb;
     v_new     jsonb;
     v_row     jsonb;
     v_key     jsonb;
     v_changed text[];
-BEGIN
-    IF TG_LEVEL = 'STATEMENT' THEN
+begin
+    if tg_level = 'STATEMENT' then
         -- TRUNCATE: построчных данных нет, пишем только факт
-        INSERT INTO audit_log (application, table_name, operation)
-        VALUES (current_setting('application_name', true), TG_TABLE_NAME, TG_OP);
-        RETURN NULL;
-    END IF;
+        insert into audit_log (application, table_name, operation)
+        values (current_setting('application_name', true), tg_table_name, tg_op);
+        return null;
+    end if;
 
-    IF TG_OP IN ('UPDATE', 'DELETE') THEN
-        v_old := to_jsonb(OLD);
-    END IF;
-    IF TG_OP IN ('INSERT', 'UPDATE') THEN
-        v_new := to_jsonb(NEW);
-    END IF;
+    if tg_op in ('UPDATE', 'DELETE') then
+        v_old := to_jsonb(old);
+    end if;
+    if tg_op in ('INSERT', 'UPDATE') then
+        v_new := to_jsonb(new);
+    end if;
 
-    IF TG_OP = 'UPDATE' THEN
-        SELECT array_agg(n.key ORDER BY n.key)
-          INTO v_changed
-          FROM jsonb_each(v_new) AS n
-         WHERE n.value IS DISTINCT FROM v_old -> n.key;
+    if tg_op = 'UPDATE' then
+        select array_agg(new_field.key order by new_field.key)
+          into v_changed
+          from jsonb_each(v_new) as new_field
+         where new_field.value is distinct from v_old -> new_field.key;
 
         -- UPDATE без фактических изменений в журнал не пишем
-        IF v_changed IS NULL THEN
-            RETURN NULL;
-        END IF;
-    END IF;
+        if v_changed is null then
+            return null;
+        end if;
+    end if;
 
     -- первичный ключ строки по каталогу, без привязки к именам столбцов
     v_row := coalesce(v_new, v_old);
-    SELECT jsonb_object_agg(a.attname, v_row -> a.attname::text)
-      INTO v_key
-      FROM pg_index i
-      JOIN pg_attribute a
-        ON a.attrelid = i.indrelid
-       AND a.attnum = ANY (i.indkey)
-     WHERE i.indrelid = TG_RELID
-       AND i.indisprimary;
+    select jsonb_object_agg(pk_column.attname, v_row -> pk_column.attname::text)
+      into v_key
+      from pg_index as pk_index
+      join pg_attribute as pk_column
+        on pk_column.attrelid = pk_index.indrelid
+       and pk_column.attnum = any (pk_index.indkey)
+     where pk_index.indrelid = tg_relid
+       and pk_index.indisprimary;
 
-    INSERT INTO audit_log (application, table_name, operation,
-                           row_key, changed_fields, old_data, new_data)
-    VALUES (current_setting('application_name', true), TG_TABLE_NAME, TG_OP,
-            v_key, v_changed, v_old, v_new);
+    insert into audit_log (
+        application,
+        table_name,
+        operation,
+        row_key,
+        changed_fields,
+        old_data,
+        new_data
+    )
+    values (
+        current_setting('application_name', true),
+        tg_table_name,
+        tg_op,
+        v_key,
+        v_changed,
+        v_old,
+        v_new
+    );
 
-    RETURN NULL;   -- AFTER-триггер, результат не используется
-END;
+    return null;   -- AFTER-триггер, результат не используется
+end;
 $$;
 
-COMMENT ON FUNCTION fn_audit_row() IS
+comment on function fn_audit_row() is
     'AFTER-триггер аудита: кто, когда, таблица, операция, старые и новые данные в JSON';
 
 -- Журнал только дописывается: UPDATE и DELETE запрещены даже владельцу
 -- (снять запрет можно только явным DROP TRIGGER, и это видно).
-CREATE OR REPLACE FUNCTION fn_audit_log_readonly()
-RETURNS trigger
-LANGUAGE plpgsql
-AS $$
-BEGIN
-    RAISE EXCEPTION 'audit_log только дописывается: % запрещён', TG_OP
-        USING ERRCODE = 'insufficient_privilege';
-END;
+create or replace function fn_audit_log_readonly()
+returns trigger
+language plpgsql
+as $$
+begin
+    raise exception 'audit_log только дописывается: % запрещён', tg_op
+        using errcode = 'insufficient_privilege';
+end;
 $$;
 
-DROP TRIGGER IF EXISTS trg_audit_log_readonly ON audit_log;
-CREATE TRIGGER trg_audit_log_readonly
-    BEFORE UPDATE OR DELETE OR TRUNCATE ON audit_log
-    FOR EACH STATEMENT
-    EXECUTE FUNCTION fn_audit_log_readonly();
+drop trigger if exists trg_audit_log_readonly on audit_log;
+create trigger trg_audit_log_readonly
+    before update or delete or truncate on audit_log
+    for each statement
+    execute function fn_audit_log_readonly();
 
 -- Триггеры аудита на четыре таблицы с ПДн и коммерческой тайной
-DO $$
-DECLARE
+do $$
+declare
     v_table text;
-BEGIN
-    FOREACH v_table IN ARRAY ARRAY['borrowers', 'guarantors', 'borrower_financials', 'loans']
-    LOOP
-        EXECUTE format('DROP TRIGGER IF EXISTS trg_audit_row ON %I', v_table);
-        EXECUTE format('CREATE TRIGGER trg_audit_row
-                            AFTER INSERT OR UPDATE OR DELETE ON %I
-                            FOR EACH ROW EXECUTE FUNCTION fn_audit_row()', v_table);
+begin
+    foreach v_table in array array['borrowers', 'guarantors', 'borrower_financials', 'loans']
+    loop
+        execute format('drop trigger if exists trg_audit_row on %I', v_table);
+        execute format('create trigger trg_audit_row
+                            after insert or update or delete on %I
+                            for each row execute function fn_audit_row()', v_table);
 
-        EXECUTE format('DROP TRIGGER IF EXISTS trg_audit_truncate ON %I', v_table);
-        EXECUTE format('CREATE TRIGGER trg_audit_truncate
-                            AFTER TRUNCATE ON %I
-                            FOR EACH STATEMENT EXECUTE FUNCTION fn_audit_row()', v_table);
-    END LOOP;
-END
+        execute format('drop trigger if exists trg_audit_truncate on %I', v_table);
+        execute format('create trigger trg_audit_truncate
+                            after truncate on %I
+                            for each statement execute function fn_audit_row()', v_table);
+    end loop;
+end
 $$;
 
-RESET client_min_messages;
+reset client_min_messages;

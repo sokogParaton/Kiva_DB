@@ -17,101 +17,105 @@
 \pset footer off
 
 -- id для примеров берём заранее, пока подключены как postgres
-SELECT min(loan_id) AS loan_id, min(borrower_id) AS borrower_id FROM loans \gset demo_
+select
+    min(loans.loan_id) as loan_id,
+    min(loans.borrower_id) as borrower_id
+from loans \gset demo_
 
 -- ---------------------------------------------------------------------
 \c - analyst_user
 \echo
 \echo '############ АНАЛИТИК (analyst_user) ############'
-SELECT current_user, session_user;
-BEGIN;
+select current_user, session_user;
+begin;
 
 \echo '--- можно: займы и обезличенные данные'
-SELECT count(*) AS loans_count FROM loans;
-SELECT * FROM v_borrowers_anon LIMIT 3;
-SELECT * FROM mv_borrower_risk LIMIT 3;
+select count(*) as loans_count from loans;
+select * from v_borrowers_anon limit 3;
+select * from mv_borrower_risk limit 3;
 
 \echo '--- нельзя: ПДн заёмщиков и поручителей'
-SELECT * FROM borrowers LIMIT 1;
-SELECT * FROM guarantors LIMIT 1;
+select * from borrowers limit 1;
+select * from guarantors limit 1;
 \echo '--- нельзя: финансы заёмщиков (коммерческая тайна)'
-SELECT * FROM borrower_financials LIMIT 1;
+select * from borrower_financials limit 1;
 \echo '--- нельзя: изменять данные'
-UPDATE loans SET loan_amount = loan_amount WHERE loan_id = :demo_loan_id;
+update loans set loan_amount = loans.loan_amount where loans.loan_id = :demo_loan_id;
 \echo '--- нельзя: журнал аудита и функция риска напрямую'
-SELECT * FROM audit_log LIMIT 1;
-SELECT fn_credit_risk(:demo_borrower_id);
+select * from audit_log limit 1;
+select fn_credit_risk(:demo_borrower_id);
 
-ROLLBACK;
+rollback;
 
 -- ---------------------------------------------------------------------
 \c - officer_user
 \echo
 \echo '############ КРЕДИТНЫЙ СПЕЦИАЛИСТ (officer_user) ############'
-SELECT current_user, session_user;
-BEGIN;
+select current_user, session_user;
+begin;
 
 \echo '--- можно: читать и изменять заёмщиков, финансы, займы'
-SELECT count(*) AS borrowers_count FROM borrowers;
-SELECT fn_credit_risk(:demo_borrower_id) AS credit_risk;
-UPDATE borrower_financials SET revenue = revenue
- WHERE borrower_id = :demo_borrower_id;
+select count(*) as borrowers_count from borrowers;
+select fn_credit_risk(:demo_borrower_id) as credit_risk;
+update borrower_financials
+set revenue = borrower_financials.revenue
+where borrower_financials.borrower_id = :demo_borrower_id;
 
 \echo '--- нельзя: удалять займы и заёмщиков'
-DELETE FROM loans WHERE loan_id = :demo_loan_id;
-DELETE FROM borrowers WHERE borrower_id = :demo_borrower_id;
+delete from loans where loans.loan_id = :demo_loan_id;
+delete from borrowers where borrowers.borrower_id = :demo_borrower_id;
 \echo '--- нельзя: читать и писать журнал аудита'
-SELECT * FROM audit_log LIMIT 1;
-INSERT INTO audit_log (table_name, operation) VALUES ('loans', 'DELETE');
+select * from audit_log limit 1;
+insert into audit_log (table_name, operation) values ('loans', 'DELETE');
 \echo '--- нельзя: изменять справочники'
-DELETE FROM countries;
+delete from countries;
 \echo '--- нельзя: создавать объекты в схеме public'
-CREATE TABLE my_table (id integer);
+create table my_table (id integer);
 
-ROLLBACK;
+rollback;
 
 -- ---------------------------------------------------------------------
 \c - auditor_user
 \echo
 \echo '############ АУДИТОР (auditor_user) ############'
-SELECT current_user, session_user;
-BEGIN;
+select current_user, session_user;
+begin;
 
 \echo '--- можно: читать журнал аудита и статистику запросов'
-SELECT count(*) AS audit_rows FROM audit_log;
-SELECT count(*) AS statements FROM pg_stat_statements;
+select count(*) as audit_rows from audit_log;
+select count(*) as statements from pg_stat_statements;
 
 \echo '--- нельзя: изменять журнал'
-UPDATE audit_log SET db_user = 'someone_else';
-DELETE FROM audit_log;
+update audit_log set db_user = 'someone_else';
+delete from audit_log;
 \echo '--- нельзя: данные заёмщиков'
-SELECT * FROM borrowers LIMIT 1;
+select * from borrowers limit 1;
 
-ROLLBACK;
+rollback;
 
 -- ---------------------------------------------------------------------
 \c - admin_user
 \echo
 \echo '############ АДМИНИСТРАТОР ДАННЫХ (admin_user) ############'
-SELECT current_user, session_user;
-BEGIN;
+select current_user, session_user;
+begin;
 
 \echo '--- можно: все данные, включая ПДн, и журнал на чтение'
-SELECT count(*) AS borrowers_count FROM borrowers;
-SELECT count(*) AS audit_rows FROM audit_log;
+select count(*) as borrowers_count from borrowers;
+select count(*) as audit_rows from audit_log;
 
 \echo '--- нельзя: изменять журнал аудита'
-DELETE FROM audit_log;
+delete from audit_log;
 \echo '--- нельзя: создавать роли'
-CREATE ROLE hacker LOGIN;
+create role hacker login;
 
-ROLLBACK;
+rollback;
 
 -- ---------------------------------------------------------------------
 \c - postgres
 \echo
 \echo '############ ВЛАДЕЛЕЦ БД (postgres) ############'
 \echo '--- даже владельцу журнал не даёт удалять записи (триггер)'
-BEGIN;
-DELETE FROM audit_log;
-ROLLBACK;
+begin;
+delete from audit_log;
+rollback;
