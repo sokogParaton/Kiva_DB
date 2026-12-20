@@ -1,0 +1,64 @@
+Sort  (cost=29223.05..29223.98 rows=372 width=67) (actual time=49.657..50.621 rows=153 loops=1)
+  Sort Key: (sum((loans.loan_amount - loans.funded_amount))) DESC, field_partners.partner_id
+  Sort Method: quicksort  Memory: 35kB
+  Buffers: shared hit=9525 read=9499
+  I/O Timings: shared read=30.789
+  InitPlan 1 (returns $1)
+    ->  Finalize Aggregate  (cost=13992.08..13992.09 rows=1 width=4) (actual time=31.213..31.228 rows=1 loops=1)
+          Buffers: shared read=9496
+          I/O Timings: shared read=30.778
+          ->  Gather  (cost=13991.86..13992.07 rows=2 width=4) (actual time=31.136..31.215 rows=3 loops=1)
+                Workers Planned: 2
+                Workers Launched: 2
+                Buffers: shared read=9496
+                I/O Timings: shared read=30.778
+                ->  Partial Aggregate  (cost=12991.86..12991.87 rows=1 width=4) (actual time=29.218..29.219 rows=1 loops=3)
+                      Buffers: shared read=9496
+                      I/O Timings: shared read=30.778
+                      ->  Parallel Seq Scan on loans loans_1  (cost=0.00..12292.69 rows=279669 width=4) (actual time=0.021..17.875 rows=223735 loops=3)
+                            Buffers: shared read=9496
+                            I/O Timings: shared read=30.778
+  ->  Finalize GroupAggregate  (cost=15116.18..15215.08 rows=372 width=67) (actual time=49.491..50.573 rows=153 loops=1)
+        Group Key: field_partners.partner_id
+        Buffers: shared hit=9522 read=9499
+        I/O Timings: shared read=30.789
+        ->  Gather Merge  (cost=15116.18..15202.99 rows=744 width=67) (actual time=49.484..50.456 rows=395 loops=1)
+              Workers Planned: 2
+              Params Evaluated: $1
+              Workers Launched: 2
+              Buffers: shared hit=9522 read=9499
+              I/O Timings: shared read=30.789
+              ->  Sort  (cost=14116.16..14117.09 rows=372 width=67) (actual time=16.365..16.368 rows=132 loops=3)
+                    Sort Key: field_partners.partner_id
+                    Sort Method: quicksort  Memory: 41kB
+                    Buffers: shared hit=9522 read=3
+                    I/O Timings: shared read=0.011
+                    Worker 0:  Sort Method: quicksort  Memory: 42kB
+                    Worker 1:  Sort Method: quicksort  Memory: 41kB
+                    ->  Partial HashAggregate  (cost=14095.62..14100.27 rows=372 width=67) (actual time=16.318..16.335 rows=132 loops=3)
+                          Group Key: field_partners.partner_id
+                          Batches: 1  Memory Usage: 93kB
+                          Buffers: shared hit=9508 read=3
+                          I/O Timings: shared read=0.011
+                          Worker 0:  Batches: 1  Memory Usage: 93kB
+                          Worker 1:  Batches: 1  Memory Usage: 93kB
+                          ->  Hash Join  (cost=11.37..13784.88 rows=31074 width=36) (actual time=12.359..15.955 rows=3276 loops=3)
+                                Hash Cond: (loans.partner_id = field_partners.partner_id)
+                                Buffers: shared hit=9508 read=3
+                                I/O Timings: shared read=0.011
+                                ->  Parallel Seq Scan on loans  (cost=0.00..13691.03 rows=31074 width=13) (actual time=12.254..15.608 rows=3451 loops=3)
+                                      Filter: ((posted_date >= $1) AND (funded_amount < loan_amount))
+                                      Rows Removed by Filter: 220284
+                                      Buffers: shared hit=9496
+                                ->  Hash  (cost=6.72..6.72 rows=372 width=27) (actual time=0.086..0.086 rows=372 loops=3)
+                                      Buckets: 1024  Batches: 1  Memory Usage: 29kB
+                                      Buffers: shared hit=6 read=3
+                                      I/O Timings: shared read=0.011
+                                      ->  Seq Scan on field_partners  (cost=0.00..6.72 rows=372 width=27) (actual time=0.052..0.062 rows=372 loops=3)
+                                            Buffers: shared hit=6 read=3
+                                            I/O Timings: shared read=0.011
+Planning:
+  Buffers: shared hit=165 read=43
+  I/O Timings: shared read=0.593
+Planning Time: 1.128 ms
+Execution Time: 50.706 ms

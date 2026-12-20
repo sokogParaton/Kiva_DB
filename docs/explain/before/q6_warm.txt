@@ -1,0 +1,30 @@
+Sort  (cost=114125.87..114382.82 rows=102777 width=52) (actual time=141.406..141.785 rows=18418 loops=1)
+  Sort Key: (sum(payment_schedule.payment_amount)) DESC, payment_schedule.loan_id
+  Sort Method: quicksort  Memory: 1776kB
+  Buffers: shared hit=21187, temp read=8 written=62
+  I/O Timings: temp read=0.008 write=0.240
+  ->  HashAggregate  (cost=96787.11..102056.12 rows=102777 width=52) (actual time=133.060..136.905 rows=18418 loops=1)
+        Group Key: payment_schedule.loan_id, (max(loans.posted_date))
+        Planned Partitions: 8  Batches: 9  Memory Usage: 8273kB  Disk Usage: 456kB
+        Buffers: shared hit=21181, temp read=8 written=62
+        I/O Timings: temp read=0.008 write=0.240
+        ->  Nested Loop  (cost=13992.08..71540.46 rows=318068 width=18) (actual time=19.530..121.565 rows=106469 loops=1)
+              Join Filter: ((payment_schedule.due_date < (max(loans.posted_date))) AND ((payment_schedule.paid_date IS NULL) OR (payment_schedule.paid_date > (max(loans.posted_date)))))
+              Rows Removed by Join Filter: 1728066
+              Buffers: shared hit=21181
+              ->  Finalize Aggregate  (cost=13992.08..13992.09 rows=1 width=4) (actual time=19.515..19.540 rows=1 loops=1)
+                    Buffers: shared hit=9496
+                    ->  Gather  (cost=13991.86..13992.07 rows=2 width=4) (actual time=19.478..19.537 rows=3 loops=1)
+                          Workers Planned: 2
+                          Workers Launched: 2
+                          Buffers: shared hit=9496
+                          ->  Partial Aggregate  (cost=12991.86..12991.87 rows=1 width=4) (actual time=18.244..18.246 rows=1 loops=3)
+                                Buffers: shared hit=9496
+                                ->  Parallel Seq Scan on loans  (cost=0.00..12292.69 rows=279669 width=4) (actual time=0.002..7.857 rows=223735 loops=3)
+                                      Buffers: shared hit=9496
+              ->  Seq Scan on payment_schedule  (cost=0.00..30030.35 rows=1834535 width=18) (actual time=0.011..43.048 rows=1834535 loops=1)
+                    Buffers: shared hit=11685
+Planning:
+  Buffers: shared hit=164
+Planning Time: 0.275 ms
+Execution Time: 142.588 ms

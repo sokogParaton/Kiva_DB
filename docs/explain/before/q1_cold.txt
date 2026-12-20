@@ -1,0 +1,85 @@
+GroupAggregate  (cost=41391.39..41416.04 rows=5 width=58) (actual time=151.590..152.923 rows=5 loops=1)
+  Group Key: borrower_financials.net_profit, borrower_financials.borrower_id, borrowers.anon_id
+  Buffers: shared hit=109 read=22802
+  I/O Timings: shared read=207.473
+  CTE snapshot
+    ->  Finalize Aggregate  (cost=13992.08..13992.09 rows=1 width=4) (actual time=77.211..77.223 rows=1 loops=1)
+          Buffers: shared read=9496
+          I/O Timings: shared read=176.693
+          ->  Gather  (cost=13991.86..13992.07 rows=2 width=4) (actual time=77.158..77.221 rows=3 loops=1)
+                Workers Planned: 2
+                Workers Launched: 2
+                Buffers: shared read=9496
+                I/O Timings: shared read=176.693
+                ->  Partial Aggregate  (cost=12991.86..12991.87 rows=1 width=4) (actual time=75.351..75.352 rows=1 loops=3)
+                      Buffers: shared read=9496
+                      I/O Timings: shared read=176.693
+                      ->  Parallel Seq Scan on loans loans_1  (cost=0.00..12292.69 rows=279669 width=4) (actual time=0.060..65.328 rows=223735 loops=3)
+                            Buffers: shared read=9496
+                            I/O Timings: shared read=176.693
+  InitPlan 2 (returns $2)
+    ->  CTE Scan on snapshot  (cost=0.00..0.02 rows=1 width=4) (actual time=0.001..0.001 rows=1 loops=1)
+  ->  Incremental Sort  (cost=27399.29..27423.82 rows=5 width=30) (actual time=151.585..152.905 rows=6 loops=1)
+        Sort Key: borrower_financials.net_profit DESC, borrower_financials.borrower_id, borrowers.anon_id
+        Presorted Key: borrower_financials.net_profit, borrower_financials.borrower_id
+        Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 25kB  Peak Memory: 25kB
+        Buffers: shared hit=109 read=22802
+        I/O Timings: shared read=207.473
+        ->  Nested Loop Left Join  (cost=27393.20..27423.60 rows=5 width=30) (actual time=151.516..152.897 rows=6 loops=1)
+              Buffers: shared hit=106 read=22802
+              I/O Timings: shared read=207.473
+              ->  Nested Loop  (cost=27392.76..27408.28 rows=5 width=26) (actual time=151.487..152.841 rows=5 loops=1)
+                    Buffers: shared hit=93 read=22794
+                    I/O Timings: shared read=207.446
+                    ->  Limit  (cost=27392.33..27392.91 rows=5 width=10) (actual time=151.464..152.784 rows=5 loops=1)
+                          Buffers: shared hit=86 read=22781
+                          I/O Timings: shared read=207.416
+                          InitPlan 3 (returns $3)
+                            ->  CTE Scan on snapshot snapshot_1  (cost=0.00..0.02 rows=1 width=32) (actual time=77.218..77.218 rows=1 loops=1)
+                                  Buffers: shared read=9496
+                                  I/O Timings: shared read=176.693
+                          ->  Gather Merge  (cost=27392.31..28406.21 rows=8690 width=10) (actual time=151.463..152.783 rows=5 loops=1)
+                                Workers Planned: 2
+                                Params Evaluated: $3
+                                Workers Launched: 2
+                                Buffers: shared hit=86 read=22781
+                                I/O Timings: shared read=207.416
+                                ->  Sort  (cost=26392.28..26403.14 rows=4345 width=10) (actual time=72.893..72.893 rows=4 loops=3)
+                                      Sort Key: borrower_financials.net_profit DESC, borrower_financials.borrower_id
+                                      Sort Method: top-N heapsort  Memory: 25kB
+                                      Buffers: shared hit=86 read=13285
+                                      I/O Timings: shared read=30.724
+                                      Worker 0:  Sort Method: top-N heapsort  Memory: 25kB
+                                      Worker 1:  Sort Method: top-N heapsort  Memory: 25kB
+                                      ->  Parallel Seq Scan on borrower_financials  (cost=0.00..26320.11 rows=4345 width=10) (actual time=0.026..60.325 rows=190214 loops=3)
+                                            Filter: ((financial_year)::numeric = $3)
+                                            Rows Removed by Filter: 504992
+                                            Buffers: shared read=13285
+                                            I/O Timings: shared read=30.724
+                    ->  Memoize  (cost=0.43..8.45 rows=1 width=20) (actual time=0.011..0.011 rows=1 loops=5)
+                          Cache Key: borrower_financials.borrower_id
+                          Cache Mode: logical
+                          Hits: 0  Misses: 5  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                          Buffers: shared hit=7 read=13
+                          I/O Timings: shared read=0.030
+                          ->  Index Scan using borrowers_pkey on borrowers  (cost=0.42..8.44 rows=1 width=20) (actual time=0.010..0.010 rows=1 loops=5)
+                                Index Cond: (borrower_id = borrower_financials.borrower_id)
+                                Buffers: shared hit=7 read=13
+                                I/O Timings: shared read=0.030
+              ->  Memoize  (cost=0.43..8.46 rows=1 width=8) (actual time=0.010..0.011 rows=1 loops=5)
+                    Cache Key: borrower_financials.borrower_id
+                    Cache Mode: logical
+                    Hits: 0  Misses: 5  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                    Buffers: shared hit=13 read=8
+                    I/O Timings: shared read=0.027
+                    ->  Index Scan using loans_borrower_idx on loans  (cost=0.42..8.45 rows=1 width=8) (actual time=0.010..0.010 rows=1 loops=5)
+                          Index Cond: (borrower_id = borrower_financials.borrower_id)
+                          Filter: (disbursed_date <= $2)
+                          Rows Removed by Filter: 0
+                          Buffers: shared hit=13 read=8
+                          I/O Timings: shared read=0.027
+Planning:
+  Buffers: shared hit=211 read=52 dirtied=3
+  I/O Timings: shared read=1.128
+Planning Time: 1.673 ms
+Execution Time: 153.004 ms
