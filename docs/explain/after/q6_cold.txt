@@ -1,0 +1,35 @@
+Sort  (cost=100134.25..100391.19 rows=102777 width=52) (actual time=146.952..147.279 rows=18418 loops=1)
+  Sort Key: (sum(payment_schedule.payment_amount)) DESC, payment_schedule.loan_id
+  Sort Method: quicksort  Memory: 1776kB
+  Buffers: shared hit=6 read=11689, temp read=8 written=62
+  I/O Timings: shared read=18.770, temp read=0.011 write=0.254
+  ->  HashAggregate  (cost=82795.48..88064.49 rows=102777 width=52) (actual time=138.265..142.545 rows=18418 loops=1)
+        Group Key: payment_schedule.loan_id, ($0)
+        Planned Partitions: 8  Batches: 9  Memory Usage: 8273kB  Disk Usage: 456kB
+        Buffers: shared read=11689, temp read=8 written=62
+        I/O Timings: shared read=18.770, temp read=0.011 write=0.254
+        ->  Nested Loop  (cost=0.45..57548.83 rows=318068 width=18) (actual time=0.053..124.259 rows=106469 loops=1)
+              Join Filter: ((payment_schedule.due_date < ($0)) AND ((payment_schedule.paid_date IS NULL) OR (payment_schedule.paid_date > ($0))))
+              Rows Removed by Join Filter: 1728066
+              Buffers: shared read=11689
+              I/O Timings: shared read=18.770
+              ->  Result  (cost=0.45..0.46 rows=1 width=4) (actual time=0.042..0.042 rows=1 loops=1)
+                    Buffers: shared read=4
+                    I/O Timings: shared read=0.009
+                    InitPlan 1 (returns $0)
+                      ->  Limit  (cost=0.42..0.45 rows=1 width=4) (actual time=0.040..0.040 rows=1 loops=1)
+                            Buffers: shared read=4
+                            I/O Timings: shared read=0.009
+                            ->  Index Only Scan Backward using loans_posted_date_idx on loans  (cost=0.42..14134.51 rows=671205 width=4) (actual time=0.039..0.039 rows=1 loops=1)
+                                  Index Cond: (posted_date IS NOT NULL)
+                                  Heap Fetches: 0
+                                  Buffers: shared read=4
+                                  I/O Timings: shared read=0.009
+              ->  Seq Scan on payment_schedule  (cost=0.00..30030.35 rows=1834535 width=18) (actual time=0.007..65.959 rows=1834535 loops=1)
+                    Buffers: shared read=11685
+                    I/O Timings: shared read=18.761
+Planning:
+  Buffers: shared hit=148 read=33 dirtied=1
+  I/O Timings: shared read=0.236
+Planning Time: 0.702 ms
+Execution Time: 148.273 ms

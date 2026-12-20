@@ -1,0 +1,29 @@
+Sort  (cost=100134.25..100391.19 rows=102777 width=52) (actual time=120.361..120.693 rows=18418 loops=1)
+  Sort Key: (sum(payment_schedule.payment_amount)) DESC, payment_schedule.loan_id
+  Sort Method: quicksort  Memory: 1776kB
+  Buffers: shared hit=11695, temp read=8 written=62
+  I/O Timings: temp read=0.011 write=0.218
+  ->  HashAggregate  (cost=82795.48..88064.49 rows=102777 width=52) (actual time=112.191..116.037 rows=18418 loops=1)
+        Group Key: payment_schedule.loan_id, ($0)
+        Planned Partitions: 8  Batches: 9  Memory Usage: 8273kB  Disk Usage: 456kB
+        Buffers: shared hit=11689, temp read=8 written=62
+        I/O Timings: temp read=0.011 write=0.218
+        ->  Nested Loop  (cost=0.45..57548.83 rows=318068 width=18) (actual time=0.028..100.508 rows=106469 loops=1)
+              Join Filter: ((payment_schedule.due_date < ($0)) AND ((payment_schedule.paid_date IS NULL) OR (payment_schedule.paid_date > ($0))))
+              Rows Removed by Join Filter: 1728066
+              Buffers: shared hit=11689
+              ->  Result  (cost=0.45..0.46 rows=1 width=4) (actual time=0.022..0.024 rows=1 loops=1)
+                    Buffers: shared hit=4
+                    InitPlan 1 (returns $0)
+                      ->  Limit  (cost=0.42..0.45 rows=1 width=4) (actual time=0.022..0.022 rows=1 loops=1)
+                            Buffers: shared hit=4
+                            ->  Index Only Scan Backward using loans_posted_date_idx on loans  (cost=0.42..14134.51 rows=671205 width=4) (actual time=0.021..0.022 rows=1 loops=1)
+                                  Index Cond: (posted_date IS NOT NULL)
+                                  Heap Fetches: 0
+                                  Buffers: shared hit=4
+              ->  Seq Scan on payment_schedule  (cost=0.00..30030.35 rows=1834535 width=18) (actual time=0.002..42.988 rows=1834535 loops=1)
+                    Buffers: shared hit=11685
+Planning:
+  Buffers: shared hit=181
+Planning Time: 0.269 ms
+Execution Time: 121.427 ms

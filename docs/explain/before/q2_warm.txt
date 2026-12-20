@@ -1,0 +1,40 @@
+Gather Merge  (cost=152840.12..174593.67 rows=186446 width=41) (actual time=545.253..579.427 rows=256246 loops=1)
+  Workers Planned: 2
+  Workers Launched: 2
+  Buffers: shared hit=28120, temp read=21306 written=44151
+  I/O Timings: temp read=22.369 write=229.389
+  ->  Sort  (cost=151840.09..152073.15 rows=93223 width=41) (actual time=536.790..539.674 rows=85415 loops=3)
+        Sort Key: loans.loan_id
+        Sort Method: external merge  Disk: 2072kB
+        Buffers: shared hit=28120, temp read=21306 written=44151
+        I/O Timings: temp read=22.369 write=229.389
+        Worker 0:  Sort Method: external merge  Disk: 2464kB
+        Worker 1:  Sort Method: external merge  Disk: 1608kB
+        ->  Hash Left Join  (cost=121856.46..141275.28 rows=93223 width=41) (actual time=441.141..527.169 rows=85415 loops=3)
+              Hash Cond: (loans.loan_id = collateral_by_loan.loan_id)
+              Filter: (COALESCE(collateral_by_loan.total_value, '0'::numeric) < (loans.loan_amount * 0.80))
+              Rows Removed by Filter: 138320
+              Buffers: shared hit=28106, temp read=20538 written=43380
+              I/O Timings: temp read=21.738 write=226.489
+              ->  Parallel Seq Scan on loans  (cost=0.00..12292.69 rows=279669 width=9) (actual time=0.002..13.495 rows=223735 loops=3)
+                    Buffers: shared hit=9496
+              ->  Hash  (cost=112341.75..112341.75 rows=468377 width=36) (actual time=440.788..440.788 rows=570432 loops=3)
+                    Buckets: 131072  Batches: 8  Memory Usage: 4090kB
+                    Buffers: shared hit=18528, temp read=12588 written=41268
+                    I/O Timings: temp read=13.311 write=216.327
+                    ->  Subquery Scan on collateral_by_loan  (cost=90663.09..112341.75 rows=468377 width=36) (actual time=197.691..400.824 rows=570432 loops=3)
+                          Buffers: shared hit=18528, temp read=12588 written=35430
+                          I/O Timings: temp read=13.311 write=183.854
+                          ->  HashAggregate  (cost=90663.09..107657.98 rows=468377 width=36) (actual time=197.690..379.975 rows=570432 loops=3)
+                                Group Key: collaterals.loan_id
+                                Planned Partitions: 32  Batches: 33  Memory Usage: 8209kB  Disk Usage: 62528kB
+                                Buffers: shared hit=18528, temp read=12588 written=35430
+                                I/O Timings: temp read=13.311 write=183.854
+                                Worker 0:  Batches: 33  Memory Usage: 8209kB  Disk Usage: 62528kB
+                                Worker 1:  Batches: 33  Memory Usage: 8209kB  Disk Usage: 62528kB
+                                ->  Seq Scan on collaterals  (cost=0.00..17583.54 rows=1140754 width=10) (actual time=0.013..27.959 rows=1140754 loops=3)
+                                      Buffers: shared hit=18528
+Planning:
+  Buffers: shared hit=202
+Planning Time: 0.295 ms
+Execution Time: 594.014 ms

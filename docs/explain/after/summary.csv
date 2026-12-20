@@ -1,0 +1,6 @@
+query,cold_ms,cold_shared_read,warm_ms_median,warm_shared_hit,warm_temp_written
+1,0.2,38,0.1,62,0
+2,378.5,15707,361.4,15707,0
+3,55.4,9501,57.0,9550,0
+6,148.3,11689,121.4,11695,62
+7,9.6,1811,6.8,2414,0

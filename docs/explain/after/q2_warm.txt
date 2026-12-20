@@ -1,0 +1,19 @@
+Merge Left Join  (cost=0.85..89557.72 rows=223735 width=41) (actual time=0.037..370.075 rows=256246 loops=1)
+  Merge Cond: (loans.loan_id = collaterals.loan_id)
+  Filter: (COALESCE((sum(collaterals.collateral_value)), '0'::numeric) < (loans.loan_amount * 0.80))
+  Rows Removed by Filter: 414959
+  Buffers: shared hit=15707
+  ->  Index Scan using loans_pkey on loans  (cost=0.42..26939.50 rows=671205 width=9) (actual time=0.005..34.878 rows=671205 loops=1)
+        Buffers: shared hit=11332
+  ->  Materialize  (cost=0.43..52481.88 rows=483333 width=36) (actual time=0.027..214.157 rows=570432 loops=1)
+        Buffers: shared hit=4375
+        ->  GroupAggregate  (cost=0.43..46440.22 rows=483333 width=36) (actual time=0.026..169.857 rows=570432 loops=1)
+              Group Key: collaterals.loan_id
+              Buffers: shared hit=4375
+              ->  Index Only Scan using collaterals_loan_idx on collaterals  (cost=0.43..34694.78 rows=1140754 width=10) (actual time=0.022..39.047 rows=1140754 loops=1)
+                    Heap Fetches: 47
+                    Buffers: shared hit=4375
+Planning:
+  Buffers: shared hit=243
+Planning Time: 0.328 ms
+Execution Time: 374.543 ms

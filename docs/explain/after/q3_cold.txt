@@ -1,0 +1,63 @@
+Sort  (cost=14992.79..14993.11 rows=128 width=51) (actual time=54.271..55.297 rows=84 loops=1)
+  Sort Key: (sum(loans.loan_amount)) DESC, countries.country_name
+  Sort Method: quicksort  Memory: 29kB
+  Buffers: shared hit=49 read=9501
+  I/O Timings: shared read=20.283
+  InitPlan 2 (returns $1)
+    ->  Result  (cost=0.45..0.46 rows=1 width=4) (actual time=0.028..0.028 rows=1 loops=1)
+          Buffers: shared read=4
+          I/O Timings: shared read=0.006
+          InitPlan 1 (returns $0)
+            ->  Limit  (cost=0.42..0.45 rows=1 width=4) (actual time=0.026..0.027 rows=1 loops=1)
+                  Buffers: shared read=4
+                  I/O Timings: shared read=0.006
+                  ->  Index Only Scan Backward using loans_posted_date_idx on loans loans_1  (cost=0.42..14134.51 rows=671205 width=4) (actual time=0.026..0.026 rows=1 loops=1)
+                        Index Cond: (posted_date IS NOT NULL)
+                        Heap Fetches: 0
+                        Buffers: shared read=4
+                        I/O Timings: shared read=0.006
+  ->  Finalize GroupAggregate  (cost=14953.83..14987.85 rows=128 width=51) (actual time=54.164..55.265 rows=84 loops=1)
+        Group Key: countries.country_name
+        Buffers: shared hit=46 read=9501
+        I/O Timings: shared read=20.283
+        ->  Gather Merge  (cost=14953.83..14983.69 rows=256 width=51) (actual time=54.156..55.201 rows=247 loops=1)
+              Workers Planned: 2
+              Params Evaluated: $1
+              Workers Launched: 2
+              Buffers: shared hit=46 read=9501
+              I/O Timings: shared read=20.283
+              ->  Sort  (cost=13953.80..13954.12 rows=128 width=51) (actual time=52.758..52.760 rows=82 loops=3)
+                    Sort Key: countries.country_name
+                    Sort Method: quicksort  Memory: 34kB
+                    Buffers: shared hit=46 read=9497
+                    I/O Timings: shared read=20.277
+                    Worker 0:  Sort Method: quicksort  Memory: 34kB
+                    Worker 1:  Sort Method: quicksort  Memory: 34kB
+                    ->  Partial HashAggregate  (cost=13947.72..13949.32 rows=128 width=51) (actual time=52.727..52.738 rows=82 loops=3)
+                          Group Key: countries.country_name
+                          Batches: 1  Memory Usage: 64kB
+                          Buffers: shared hit=30 read=9497
+                          I/O Timings: shared read=20.277
+                          Worker 0:  Batches: 1  Memory Usage: 96kB
+                          Worker 1:  Batches: 1  Memory Usage: 64kB
+                          ->  Hash Join  (cost=3.88..13248.55 rows=93223 width=16) (actual time=0.051..34.474 rows=222852 loops=3)
+                                Hash Cond: (loans.country_id = countries.country_id)
+                                Buffers: shared hit=30 read=9497
+                                I/O Timings: shared read=20.277
+                                ->  Parallel Seq Scan on loans  (cost=0.00..12991.86 rows=93223 width=9) (actual time=0.017..19.872 rows=222852 loops=3)
+                                      Filter: (disbursed_date <= $1)
+                                      Rows Removed by Filter: 883
+                                      Buffers: shared read=9496
+                                      I/O Timings: shared read=20.276
+                                ->  Hash  (cost=2.28..2.28 rows=128 width=15) (actual time=0.026..0.026 rows=128 loops=3)
+                                      Buckets: 1024  Batches: 1  Memory Usage: 15kB
+                                      Buffers: shared hit=2 read=1
+                                      I/O Timings: shared read=0.001
+                                      ->  Seq Scan on countries  (cost=0.00..2.28 rows=128 width=15) (actual time=0.012..0.018 rows=128 loops=3)
+                                            Buffers: shared hit=2 read=1
+                                            I/O Timings: shared read=0.001
+Planning:
+  Buffers: shared hit=271 read=45
+  I/O Timings: shared read=0.182
+Planning Time: 0.637 ms
+Execution Time: 55.359 ms
