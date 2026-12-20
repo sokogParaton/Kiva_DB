@@ -1,0 +1,62 @@
+# PostgreSQL 16 для проекта Kiva_DB.
+#
+# Запуск:      docker compose up -d
+# psql:        docker compose exec db psql -U postgres -d kiva
+# Скрипт:      docker compose exec -T db psql -U postgres -d kiva -v ON_ERROR_STOP=1 -f /sql/triggers_functions.sql
+# Остановка:   docker compose down        (данные остаются в томе pgdata)
+# С нуля:      docker compose down -v    (том удаляется, initdb-скрипты выполнятся заново)
+#
+# Порт на хосте по умолчанию 5433, чтобы не конфликтовать с локально
+# установленным PostgreSQL на 5432. Поменять можно через .env: POSTGRES_PORT=5432.
+
+services:
+  db:
+    image: postgres:16
+    container_name: kiva_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-kiva}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8"
+      TZ: Europe/Moscow
+      PGTZ: Europe/Moscow
+    command:
+      - postgres
+      # pg_stat_statements подключается только через shared_preload_libraries
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=all
+      - -c
+      - pg_stat_statements.max=10000
+      # время чтения с диска в EXPLAIN (ANALYZE, BUFFERS) и в pg_stat_statements
+      - -c
+      - track_io_timing=on
+      # память под загрузку и запросы на ~1,5 млн строк
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=256MB
+      # в лог попадают запросы дольше 1 секунды
+      - -c
+      - log_min_duration_statement=1000
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    shm_size: 256mb
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # выполняется один раз, при создании пустого тома
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+      # SQL-скрипты проекта доступны внутри контейнера как /sql/*.sql
+      - ./sql:/sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
